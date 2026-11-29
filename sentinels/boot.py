@@ -39,7 +39,8 @@ MAINTENANCE_RE = re.compile(r"friendly-recovery\.service", re.IGNORECASE)
 # of the tail. These lines are presentation noise, not failure signatures.
 TAIL_NOISE_RE = re.compile(
     r"NVIDIA\(GPU-0\):|NVIDIA\(0\): Setting mode|"
-    r"\(EE\) event\d+.*client bug: event processing lagging"
+    r"\(EE\) event\d+.*client bug: event processing lagging|"
+    r"faultlab-crashd\.service"
 )
 
 # EFI pstore keeps the panic text that journald never receives. systemd-pstore

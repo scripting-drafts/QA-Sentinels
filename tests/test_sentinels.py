@@ -1649,6 +1649,25 @@ class BootBoundaryTests(unittest.TestCase):
             scanned = boot.scan_boot(record)
         self.assertEqual(scanned["last_message"], "2026-11-04T19:58:05+01:00 host CRON[1]: last real line")
 
+    def test_faultlab_crashd_flood_is_not_the_last_message(self):
+        from unittest import mock
+        from sentinels import boot
+
+        record = {"index": -1, "boot_id": "faultlab", "span": "span"}
+        tail = "\n".join(
+            "2026-11-27T12:03:48+01:00 host systemd[3053]: "
+            "faultlab-crashd.service: Failed with result 'exit-code'."
+            for _ in range(50)
+        ) + "\n2026-11-27T12:02:48+01:00 host gnome-shell[248558]: last real line"
+        with mock.patch.object(boot, "_journal", return_value=tail), \
+             mock.patch.object(boot, "_scan_output", return_value=""), \
+             mock.patch.object(boot, "_last_epoch", return_value="2026-11-27T11:03:48Z"):
+            scanned = boot.scan_boot(record)
+        self.assertEqual(
+            scanned["last_message"],
+            "2026-11-27T12:02:48+01:00 host gnome-shell[248558]: last real line",
+        )
+
     def test_journal_tail_count_ignores_nvidia_noise(self):
         from unittest import mock
         from sentinels import boot
