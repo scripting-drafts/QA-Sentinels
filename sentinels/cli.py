@@ -1008,13 +1008,28 @@ DEEP_SERVICE_UNIT = pathlib.Path("/etc/systemd/system/qa-sentinel-deep.service")
 DEEP_PATH_UNIT = pathlib.Path("/etc/systemd/system/qa-sentinel-deep.path")
 
 
+def _unit_property(unit: str, prop: str) -> str:
+    """Read a loaded unit property without opening the unit file.
+
+    Unit files can be root-only (mode 0600) while still working, so prefer the
+    manager's view over read_text(). The file remains a fallback for systems
+    where systemd is not reachable.
+    """
+    rc, out, _ = run(["systemctl", "show", "-p", prop, "--value", unit], timeout=10)
+    return out.strip() if rc == 0 else ""
+
+
 def _layer2_state() -> dict:
     root = config.ROOT
-    service = read_text(DEEP_SERVICE_UNIT)
-    path_unit = read_text(DEEP_PATH_UNIT)
+    service = _unit_property("qa-sentinel-deep.service", "ExecStart")
+    path_unit = _unit_property("qa-sentinel-deep.path", "Paths")
+    if not service:
+        service = read_text(DEEP_SERVICE_UNIT)
+    if not path_unit:
+        path_unit = read_text(DEEP_PATH_UNIT)
     installed = (
-        f"ExecStart={root}/bin/qa deep --consume" in service
-        and f"PathExistsGlob={root}/triage/faultcore/deep-requests/*.json" in path_unit
+        f"{root}/bin/qa deep --consume" in service
+        and f"{root}/triage/faultcore/deep-requests/*.json" in path_unit
     )
     rc, out, _ = run(["systemctl", "is-active", "qa-sentinel-deep.path"], timeout=10)
     active = rc == 0 and out.strip() == "active"
@@ -1111,11 +1126,18 @@ def cmd_deploy_layer2(args) -> int:
         return rc
     state = _layer2_state()
     if not state["deployed"]:
-        print(
-            "installer finished but the path unit is not active; "
-            "check: systemctl status qa-sentinel-deep.path",
-            file=sys.stderr,
-        )
+        if not state["installed"]:
+            print(
+                "installer finished but the loaded units do not match this checkout; "
+                f"run: {config.BIN / 'qa'} deploy-layer2 --force",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                "installer finished but the path unit is not active; "
+                "check: systemctl status qa-sentinel-deep.path",
+                file=sys.stderr,
+            )
         return 1
     pending = len(deep.pending_requests())
     print(f"layer 2 deployed and active for {config.ROOT}")

@@ -82,7 +82,7 @@ audit_install() {
   if [[ -e /etc/systemd/system/qa-pstore-export.service ]]; then
     echo "  pstore  : qa-pstore-export.service installed"
   else
-    echo "  pstore  : no export unit (manual: sudo root/pstore-export.sh --refresh)"
+    echo "  pstore  : no export unit (manual: sudo $ROOT/root/pstore-export.sh --refresh)"
   fi
 
   if [[ -e /etc/systemd/system/qa-shutdown-capture.service ]]; then
@@ -286,11 +286,13 @@ install_pstore_unit() {
   fi
   if [[ ${EUID} -eq 0 ]]; then
     pstore_unit >"$unit"
+    chmod 0644 "$unit"
     systemctl daemon-reload
     systemctl enable --now qa-pstore-export.service
     echo "   installed qa-pstore-export.service"
   elif command -v sudo >/dev/null 2>&1 && { sudo -n true 2>/dev/null || [[ -t 0 ]]; }; then
     pstore_unit | sudo tee "$unit" >/dev/null
+    sudo chmod 0644 "$unit"
     sudo systemctl daemon-reload
     sudo systemctl enable --now qa-pstore-export.service
     echo "   installed qa-pstore-export.service"

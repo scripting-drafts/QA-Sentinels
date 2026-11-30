@@ -8,8 +8,9 @@
 # var/pstore/<dir>/trace.txt, owned by the repository owner and mode 0600.
 #
 # install.sh installs qa-pstore-export.service, which runs this after
-# systemd-pstore at boot. The same export can be run manually:
-#   sudo root/pstore-export.sh --refresh
+# systemd-pstore at boot. The same export can be run manually from the
+# repository root:
+#   sudo ./root/pstore-export.sh --refresh
 #
 # --refresh re-scans recorded boots after the export, so a boot previously
 # marked archive:root-only is upgraded to archive:panic.
@@ -26,7 +27,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --refresh) REFRESH=1 ;;
         -h|--help)
-            sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;

@@ -11,6 +11,9 @@
 #   --layer2-only install only the deep-trace path/service and keep cron.
 #   --user NAME   operator account for the unit (default: SUDO_USER/PKEXEC_UID/owner).
 set -euo pipefail
+# Unit files are configuration data and must stay readable by non-root tools
+# such as `systemctl cat` and `qa deploy-layer2 --check`.
+umask 022
 
 if [[ ${EUID} -ne 0 ]]; then
   echo "run with: sudo $0 [--takeover] [--layer2-only] [--user NAME]" >&2
@@ -106,6 +109,7 @@ IOSchedulingClass=idle
 ExecStart=/usr/bin/flock -n $ROOT/var/cycle.lock $ROOT/bin/qa cycle
 TimeoutStartSec=300
 EOF
+chmod 0644 "$SERVICE"
 
 cat >"$TIMER" <<EOF
 [Unit]
@@ -122,6 +126,7 @@ Unit=qa-sentinel.service
 [Install]
 WantedBy=timers.target
 EOF
+chmod 0644 "$TIMER"
 
 systemctl daemon-reload
 systemctl enable --now qa-sentinel.timer
@@ -161,6 +166,7 @@ IOSchedulingClass=idle
 ExecStart=$ROOT/bin/qa deep --consume
 TimeoutStartSec=900
 EOF
+chmod 0644 "$DEEP_SERVICE"
 
 cat >"$DEEP_PATH" <<EOF
 [Unit]
@@ -174,6 +180,7 @@ Unit=qa-sentinel-deep.service
 [Install]
 WantedBy=paths.target
 EOF
+chmod 0644 "$DEEP_PATH"
 
 systemctl daemon-reload
 systemctl enable --now qa-sentinel-deep.path

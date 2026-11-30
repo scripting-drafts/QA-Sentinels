@@ -10,9 +10,9 @@ read the panic that journald never saw.
 panic signature to `trace.txt` (for the stack trace), and refreshes recorded
 boots so a previous `archive:<dir>:root-only` becomes `archive:<dir>:panic`.
 
-Manual fallback:
+Manual fallback, run from the repository root:
 
-    sudo root/pstore-export.sh --refresh
+    cd ~/QA-Sentinels && sudo ./root/pstore-export.sh --refresh
 
 `QA_PSTORE_ARCHIVE_DIR` and `QA_PSTORE_EXPORT_DIR` override the source and
 destination. The export is read-only with respect to the archive; it copies a

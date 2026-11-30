@@ -1,3 +1,16 @@
+qa-sentinels (1.5.5) jammy; urgency=medium
+
+  * Install systemd unit files with mode 0644 and repair existing root-only
+    units, so systemd no longer marks them world-inaccessible and non-root
+    tools can inspect them.
+  * Read layer-2 unit configuration through the systemd manager when unit
+    files are not readable, so `qa deploy-layer2 --check` and `qa status`
+    report the path unit as deployed instead of failing after a successful
+    install.
+  * Bump the legal register and rules document to 1.5.5.
+
+ -- Gerard Sala <creative.gsp@gmail.com>  Mon, 30 Nov 2026 19:00:00 +0100
+
 qa-sentinels (1.5.4) jammy; urgency=medium
 
   * Keep the optional fault-core status out of tickets when no FAULT_CPUS is

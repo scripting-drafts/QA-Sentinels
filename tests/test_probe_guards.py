@@ -380,6 +380,38 @@ class PstoreArchiveTests(unittest.TestCase):
         self.assertIn("/home/<user>/private", findings[0]["detail"])
         self.assertNotIn(str(config.HOME), findings[0]["detail"])
 
+    def test_backfilled_trace_invalidates_a_staged_snapshot(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = pathlib.Path(tmp)
+            evidence = directory / "evidence"
+            evidence.mkdir()
+            issue = {
+                "key": "pstore", "vendor": "canonical-kernel",
+                "signature": "hardware.apei.pstore: pstore",
+                "display": "pstore summary contains an error signature",
+                "count": 1, "first": "2026-11-05T14:27:00Z",
+                "last": "2026-11-05T14:27:00Z",
+                "rows": [{"detail": "pstore summary"}],
+            }
+            manifest = {
+                "issue_key": "pstore", "vendor": "canonical-kernel",
+                "display": issue["display"], "bucket": "raise",
+                "occurrences": 1, "last": issue["last"],
+                "pstore_detail_sha256": "old",
+            }
+            (evidence / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            (evidence / "logs.json").write_text("[]\n", encoding="utf-8")
+            (evidence / "trace.md").write_text("## Occurrence context\n", encoding="utf-8")
+            (directory / "HOWTO.md").write_text("# how to\n", encoding="utf-8")
+            (directory / "ticket.md").write_text("### Occurrence context\n", encoding="utf-8")
+
+            self.assertFalse(raise_ticket._already_staged(directory, issue, bucket="raise"))
+            manifest["pstore_detail_sha256"] = raise_ticket._pstore_detail_digest(issue)
+            (evidence / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            self.assertTrue(raise_ticket._already_staged(directory, issue, bucket="raise"))
+
 
 if __name__ == "__main__":
     unittest.main()

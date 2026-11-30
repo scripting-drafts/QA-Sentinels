@@ -821,6 +821,43 @@ class DeploymentTests(unittest.TestCase):
         self.assertIn("PathExistsGlob=$ROOT/triage/faultcore/deep-requests/*.json", script)
         self.assertEqual(config.DEEP_REQUEST_DIR, config.TRIAGE_DIR / "deep-requests")
 
+    def test_layer2_state_reads_units_through_systemd_when_files_are_private(self):
+        from sentinels import cli, config
+
+        root = config.ROOT
+        props = {
+            ("qa-sentinel-deep.service", "ExecStart"):
+                f"{{ path={root}/bin/qa ; argv[]={root}/bin/qa deep --consume ; }}",
+            ("qa-sentinel-deep.path", "Paths"):
+                f"{root}/triage/faultcore/deep-requests/*.json (PathExistsGlob)",
+        }
+
+        def fake_run(cmd, timeout=0):
+            if cmd[:2] == ["systemctl", "is-active"]:
+                return 0, "active\n", ""
+            if cmd[:2] == ["systemctl", "show"]:
+                prop = cmd[cmd.index("-p") + 1]
+                return 0, props.get((cmd[-1], prop), ""), ""
+            return 1, "", "unexpected command"
+
+        with mock.patch.object(cli, "read_text", return_value=""), \
+             mock.patch.object(cli, "run", side_effect=fake_run):
+            state = cli._layer2_state()
+        self.assertTrue(state["installed"])
+        self.assertTrue(state["active"])
+        self.assertTrue(state["deployed"])
+
+    def test_root_unit_installers_write_world_readable_units(self):
+        from sentinels import config
+
+        script = (config.ROOT / "root" / "install-system.sh").read_text()
+        self.assertIn("umask 022", script)
+        self.assertEqual(script.count("chmod 0644"), 4)
+        for name in ("install-shutdown.sh", "install-hardware.sh", "install-lsm-read.sh"):
+            text = (config.ROOT / "root" / name).read_text()
+            self.assertIn("umask 022", text, name)
+            self.assertIn("chmod 0644", text, name)
+
     def test_single_installer_is_interactive_and_covers_both_layers(self):
         import os
         import subprocess
@@ -856,6 +893,8 @@ class DeploymentTests(unittest.TestCase):
         self.assertIn("trace.txt", exporter)
         self.assertIn("TRACE_BEFORE", exporter)
         self.assertIn("qa-pstore-export.service", uninstall)
+        self.assertIn('chmod 0644 "$unit"', install)
+        self.assertIn('sudo chmod 0644 "$unit"', install)
         check = subprocess.run(["bash", "-n", str(config.ROOT / "root" / "pstore-export.sh")],
                                capture_output=True, text=True)
         self.assertEqual(check.returncode, 0, check.stderr)

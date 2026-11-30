@@ -2,6 +2,7 @@
 # Install the root-owned LSM state reader and its handoff timer.
 # The helper is the only root process; the collector remains the operator.
 set -Eeuo pipefail
+umask 022
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SERVICE=/etc/systemd/system/qa-lsm-read.service
 TIMER=/etc/systemd/system/qa-lsm-read.timer
@@ -48,6 +49,7 @@ Nice=10
 IOSchedulingClass=idle
 TimeoutStartSec=60
 EOF
+chmod 0644 "$SERVICE"
 
 cat >"$TIMER" <<'EOF'
 [Unit]
@@ -63,6 +65,7 @@ Unit=qa-lsm-read.service
 [Install]
 WantedBy=timers.target
 EOF
+chmod 0644 "$TIMER"
 
 systemctl daemon-reload
 systemctl enable --now qa-lsm-read.timer

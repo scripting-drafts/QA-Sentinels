@@ -307,6 +307,21 @@ def _write(path, text: str) -> str:
     return sha256_text(text)
 
 
+def _pstore_issue(issue: dict) -> bool:
+    return str(issue.get("signature") or "").startswith("hardware.apei.pstore")
+
+
+def _pstore_detail_digest(issue: dict) -> str:
+    """Hash the finding details, including a backfilled panic trace.
+
+    The re-observation count changes on every hardware run; the detail text is
+    the stable part that says whether a new trace or archive is present.
+    """
+    return sha256_text("\n".join(
+        str(row.get("detail") or "") for row in issue.get("rows") or []
+    ))
+
+
 def _already_staged(directory, issue: dict, bucket: str = "raise") -> bool:
     """True when this exact issue is already fully staged.
 
@@ -328,6 +343,9 @@ def _already_staged(directory, issue: dict, bucket: str = "raise") -> bool:
     if manifest.get("occurrences") != issue.get("count"):
         return False
     if manifest.get("last") != issue.get("last"):
+        return False
+    if (_pstore_issue(issue)
+            and manifest.get("pstore_detail_sha256") != _pstore_detail_digest(issue)):
         return False
     required = ("ticket.md", "HOWTO.md", "evidence/manifest.json",
                 f"evidence/{EVIDENCE_LOGS}", "evidence/trace.md")
@@ -686,6 +704,8 @@ def stage(conn, draft: dict, issue: dict, verdict: dict, bundle: dict | None,
         },
         "evidence_files": hashes,
     }
+    if _pstore_issue(issue):
+        manifest["pstore_detail_sha256"] = _pstore_detail_digest(issue)
     hashes["evidence/manifest.json"] = _write(
         directory / "evidence" / "manifest.json",
         json.dumps(manifest, indent=2, sort_keys=True, default=str) + "\n",

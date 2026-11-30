@@ -7,6 +7,7 @@
 # PID 1 can hand off to systemd-shutdown and kill the unit before it execs.
 # It never runs as root during normal operation.
 set -Eeuo pipefail
+umask 022
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SERVICE=/etc/systemd/system/qa-shutdown-capture.service
 REDACTION="${QA_CAPTURE_REDACTION:-strict}"
@@ -82,6 +83,7 @@ RestrictSUIDSGID=yes
 [Install]
 WantedBy=final.target
 EOF
+chmod 0644 "$SERVICE"
 
 systemctl daemon-reload
 systemctl enable qa-shutdown-capture.service

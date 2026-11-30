@@ -2,6 +2,7 @@
 # Install the capability-scoped hardware-health timer.
 # The unit runs as the operator, never as root.
 set -Eeuo pipefail
+umask 022
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SERVICE=/etc/systemd/system/qa-hardware.service
 TIMER=/etc/systemd/system/qa-hardware.timer
@@ -53,6 +54,7 @@ IOSchedulingClass=idle
 TimeoutStartSec=180
 ExecStart=$ROOT/bin/qa hardware collect
 EOF
+chmod 0644 "$SERVICE"
 
 cat >"$TIMER" <<'EOF'
 [Unit]
@@ -68,6 +70,7 @@ Unit=qa-hardware.service
 [Install]
 WantedBy=timers.target
 EOF
+chmod 0644 "$TIMER"
 
 systemctl daemon-reload
 systemctl enable --now qa-hardware.timer
