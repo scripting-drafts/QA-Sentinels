@@ -14,12 +14,15 @@ from .util import iso, parse_iso, run, sha256_text, utcnow
 
 
 # Bump when a noise pattern changes what an already stored event means.
-RECLASSIFY_VERSION = "2026-11-30-systemd-debug-v4"
+RECLASSIFY_VERSION = "2026-11-30-systemd-debug-v5"
 
 
-def _pid1_debug(priority: int | None, comm) -> bool:
-    """True for PID 1's own ``LogLevel=debug`` bookkeeping."""
-    return priority == 7 and str(comm or "") == "systemd"
+def _manager_debug(priority: int | None, entry: dict) -> bool:
+    """True for systemd manager/executor ``LogLevel=debug`` bookkeeping."""
+    return priority == 7 and (
+        str(entry.get("_COMM") or "") == "systemd"
+        or str(entry.get("_EXE") or "").endswith("/systemd-executor")
+    )
 
 
 # ---------------------------------------------------------------- journal
@@ -70,10 +73,8 @@ def reclassify_events(conn, force: bool = False) -> int:
         except (AttributeError, KeyError, TypeError, ValueError):
             pass
         severity = classify.classify(row["message"] or "", priority)
-        if _pid1_debug(priority, raw.get("_COMM")) and severity not in (
-            "noise", "critical"
-        ):
-            # PID 1 debug lines are manager bookkeeping even when their text
+        if _manager_debug(priority, raw) and severity not in ("noise", "critical"):
+            # Manager/executor debug lines are bookkeeping even when their text
             # contains words such as "error". Keep them as evidence, not triage.
             severity = "info"
         if severity != row["severity"]:
@@ -129,7 +130,7 @@ def ingest_journal(conn) -> int:
         sev = classify.classify(msg, prio)
         if sev == "noise":
             continue
-        if _pid1_debug(prio, entry.get("_COMM")) and sev != "critical":
+        if _manager_debug(prio, entry) and sev != "critical":
             # Stored for the record, but never a finding, correlation or ticket.
             sev = "info"
         pid = entry.get("_PID")

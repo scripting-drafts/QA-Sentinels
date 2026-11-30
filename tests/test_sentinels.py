@@ -561,6 +561,10 @@ class LayerTests(unittest.TestCase):
              '{"PRIORITY":"7"}'),
             ("error", "dbus call failed with error",
              '{"PRIORITY":"7","_COMM":"systemd"}'),
+            ("error", "faultlab-crashd.service: Loaded shared library "
+             "'libapparmor.so.1' via dlopen().",
+             '{"PRIORITY":"7","_COMM":"9",'
+             '"_EXE":"/usr/lib/systemd/systemd-executor"}'),
         )
         for index, (severity, message, raw) in enumerate(rows):
             conn.execute(
@@ -569,14 +573,26 @@ class LayerTests(unittest.TestCase):
                 "'journal',?,'init.scope',1,'systemd',?,?,?)",
                 (severity, message, f"rc-{index}", raw),
             )
-        self.assertEqual(ingest.reclassify_events(conn, force=True), 3)
+        self.assertEqual(ingest.reclassify_events(conn, force=True), 4)
         severities = [
             row["severity"] for row in conn.execute(
                 "SELECT severity FROM events ORDER BY id"
             )
         ]
-        self.assertEqual(severities, ["noise", "error", "noise", "info"])
+        self.assertEqual(
+            severities, ["noise", "error", "noise", "info", "info"])
         self.assertEqual(ingest.reclassify_events(conn), 0)
+
+    def test_manager_debug_guard_is_priority_and_executor_scoped(self):
+        from sentinels.ingest import _manager_debug
+
+        self.assertTrue(_manager_debug(7, {"_COMM": "systemd"}))
+        self.assertTrue(_manager_debug(7, {
+            "_EXE": "/usr/lib/systemd/systemd-executor"}))
+        self.assertFalse(_manager_debug(6, {
+            "_EXE": "/usr/lib/systemd/systemd-executor"}))
+        self.assertFalse(_manager_debug(3, {"_COMM": "systemd"}))
+        self.assertFalse(_manager_debug(7, {"_EXE": "/usr/bin/python3"}))
 
     def test_noncritical_kernel_warnings_become_findings(self):
         from sentinels import detect
