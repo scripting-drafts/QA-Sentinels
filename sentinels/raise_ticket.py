@@ -351,7 +351,7 @@ def _staged_summary(directory, issue: dict, verdict: dict,
         "directory": str(directory),
         "issue_key": issue["key"],
         "vendor": issue["vendor"],
-        "signature": _display(issue)[:120],
+        "signature": _display(issue),
         "bucket": bucket,
         "files": sorted((manifest.get("evidence_files") or {}).keys()),
         "manifest_sha256": (manifest.get("evidence_files") or {}).get(
@@ -698,7 +698,7 @@ def stage(conn, draft: dict, issue: dict, verdict: dict, bundle: dict | None,
         "directory": str(directory),
         "issue_key": issue["key"],
         "vendor": issue["vendor"],
-        "signature": _display(issue)[:120],
+        "signature": _display(issue),
         "bucket": bucket,
         "files": sorted(hashes),
         "manifest_sha256": hashes["evidence/manifest.json"],
@@ -1245,7 +1245,7 @@ def run(conn, days: int | None = None, min_count: int | None = None,
             "key": loser["draft"]["issue_key"],
             "kept": winner["draft"]["issue_key"],
             "vendor": winner["vendor"],
-            "signature": winner["display"][:120],
+            "signature": winner["display"],
             "kind": (loser["issue"] or {}).get("kind") or "",
         })
 
@@ -1267,10 +1267,26 @@ def run(conn, days: int | None = None, min_count: int | None = None,
         group["name"] = name
         if chosen and chosen.get("manual"):
             group["manual"] = True
+            bucket = chosen.get("actual_bucket") or chosen["bucket"]
+            refreshed = False
+            # A manual hold chooses the bucket, not the evidence. Refresh a
+            # ticket held in raise when new occurrences arrive, so a pstore
+            # panic trace is attached without clearing the operator's hold.
+            if bucket == "raise" and issue and verdict["viable"]:
+                directory = chosen["path"]
+                if not _already_staged(directory, issue, bucket="raise"):
+                    stage(conn, draft, issue, verdict, bundle,
+                          root=config.RAISE_DIR, bucket="raise",
+                          name=directory.name)
+                    refreshed = True
             manual_skipped.append({
                 "ticket": name,
-                "bucket": chosen.get("actual_bucket") or chosen["bucket"],
-                "signature": group["display"][:120],
+                "bucket": bucket,
+                "vendor": group["vendor"],
+                "signature": group["display"],
+                "directory": str(chosen["path"]),
+                "refreshed": refreshed,
+                "score": f"{verdict['score']}/{verdict['max_score']}",
             })
             continue
         if verdict["viable"] and issue:
@@ -1327,9 +1343,13 @@ def run(conn, days: int | None = None, min_count: int | None = None,
                 written += 1
 
     config.RAISE_DIR.mkdir(parents=True, exist_ok=True)
-    index = ["# Tickets staged for raising", "",
-             f"Generated {iso()} — {len(raised)} viable, {len(rejected)} rejected, "
-             f"{len(deduplicated)} duplicate(s) skipped.", ""]
+    manual_raise = [item for item in manual_skipped if item.get("bucket") == "raise"]
+    summary = (f"Generated {iso()} — {len(raised)} viable, {len(rejected)} rejected, "
+               f"{len(deduplicated)} duplicate(s) skipped")
+    if manual_raise:
+        holds = len(manual_raise)
+        summary += f", {holds} manual hold" + ("s" if holds != 1 else "")
+    index = ["# Tickets staged for raising", "", summary + ".", ""]
     by_vendor: dict[str, list[dict]] = {}
     for item in raised:
         by_vendor.setdefault(item["vendor"], []).append(item)
@@ -1340,6 +1360,18 @@ def run(conn, days: int | None = None, min_count: int | None = None,
             index.append(
                 f"- [`{rel}`]({rel}/ticket.md) — {item['signature']} "
                 f"({item['verdict']['score']}/{item['verdict']['max_score']} checks)"
+            )
+        index.append("")
+    held = manual_raise
+    if held:
+        index += ["## Held in raise (manual)", ""]
+        for item in held:
+            rel = item["directory"].rsplit("/", 1)[-1]
+            note = ("refreshed with current evidence" if item.get("refreshed")
+                    else "up to date; awaiting new evidence")
+            index.append(
+                f"- [`{rel}`]({rel}/ticket.md) — {item['signature']} "
+                f"({item['score']} checks; {note})"
             )
         index.append("")
     if deduplicated:
@@ -1361,7 +1393,7 @@ def run(conn, days: int | None = None, min_count: int | None = None,
         index += ["## Rejected (not raised)", ""]
         for item in rejected:
             index.append(
-                f"- {item['vendor']}: {item['title'][:100]} — "
+                f"- {item['vendor']}: {item['title']} — "
                 f"{'; '.join(item['reasons']) or 'no issue'}"
             )
         index.append("")

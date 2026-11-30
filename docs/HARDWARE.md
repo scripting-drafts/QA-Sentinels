@@ -8,7 +8,7 @@ or full PCIe/DRAM trace.
 
 | Source | Data | Typical privilege |
 |---|---|---|
-| `ras` | EDAC UE/CE, PCIe AER counters, ACPI APEI tables, pstore summaries; `ras-mc-ctl` and rasdaemon state only when CXL hardware is present | EDAC/AER often readable; rasdaemon DB and ACPI may need root |
+| `ras` | EDAC UE/CE, PCIe AER counters, ACPI APEI tables, pstore summaries and panic traces; `ras-mc-ctl` and rasdaemon state only when CXL hardware is present | EDAC/AER often readable; rasdaemon DB and ACPI may need root |
 | `storage` | `smartctl -a -j`, `nvme smart-log -o json`, SMART health, media errors, wear, spare, temperature | root or CAP_SYS_RAWIO |
 | `gpu` | `nvidia-smi -q -x`, temperature, utilization, memory, ECC, retired pages, throttle reasons, power | user |
 | `bmc` | `ipmitool sel elist` or optional Redfish SEL | root/CAP_DAC_OVERRIDE |

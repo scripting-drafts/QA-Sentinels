@@ -141,6 +141,10 @@ enabled and CPUs are configured.
 | `faultcore.ab.hw_suspect` | warning | Faultlab A/B verdict `HW-SUSPECT` |
 | `faultcore.ab.control_unstable` | warning | Faultlab A/B verdict `CONTROL-UNSTABLE` |
 
+When fault-core monitoring is disabled or no fault CPUs are configured, open
+`faultcore.*` findings are resolved automatically so they cannot keep producing
+stale drafts. Re-enabling the integration creates fresh findings normally.
+
 ## Hardware rules
 
 Implemented in `sentinels/hardware.py`.
@@ -153,7 +157,7 @@ Implemented in `sentinels/hardware.py`.
 | `hardware.aer.fatal` | critical | Any PCIe AER fatal error |
 | `hardware.aer.nonfatal` | critical | Any PCIe AER non-fatal error |
 | `hardware.aer.correctable` | warning | Correctable AER at or above limit | `QA_HARDWARE_AER_CE_ALERT=1` |
-| `hardware.apei.pstore` | warning | An archived pstore record contains an error signature; one finding per archive, with the archive timestamp. Kernel panics route to the kernel, userspace traps stay local |
+| `hardware.apei.pstore` | warning | An archived pstore record contains an error signature; one finding per archive, with the archive timestamp and the exported panic trace. Kernel panics route to the kernel, userspace traps stay local |
 | `hardware.apei.journal` | warning | APEI/GHES/MCE journal contains an error signature |
 | `hardware.storage.smart` | critical | SMART overall health failed |
 | `hardware.storage.temperature` | warning | Drive temperature at or above limit | `QA_HARDWARE_STORAGE_TEMP_ALERT_C=50` |

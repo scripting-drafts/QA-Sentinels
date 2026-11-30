@@ -106,14 +106,19 @@ def _pstore_findings(export_dir: Path) -> tuple[list[tuple[str, object]], list[d
         if not text.strip():
             continue
         archive = path.parent.name
+        trace = read_text(path.parent / "trace.txt")
         items.append((f"pstore/{archive}", _clip(text, 4000)))
+        if trace.strip():
+            items.append((f"pstore/{archive}/trace", _clip(redact(trace))))
         hits = [line.strip() for line in text.splitlines() if ERROR_LOG.search(line)]
         if not hits:
             continue
+        detail = "pstore summary contains an error signature: " + "\n".join(hits[:3])
+        if trace.strip():
+            detail += "\n\nfull panic trace:\n" + trace.rstrip()
         findings.append(_finding(
             f"ras/pstore/{archive}", "hardware.apei.pstore", "warning", "pstore",
-            "pstore summary contains an error signature: " + "\n".join(hits[:3]),
-            ts=_archive_iso(archive),
+            detail, ts=_archive_iso(archive),
         ))
     return items, findings, bool(summaries)
 

@@ -359,7 +359,7 @@ def _display_text(row: dict, fallback: str) -> str:
         text = text[0] if text else ""
     text = _ANSI.sub("", text)
     text = re.sub(r"\s+", " ", text).strip()
-    return redact(text)[:200] or fallback
+    return redact(text) or fallback
 
 
 def _draft_rank(issue: dict) -> tuple:
@@ -631,7 +631,7 @@ def _draft(issue: dict, bundle: dict | None, identity: dict, consent: bool,
     topo = faultcore.topology()
     software = _software_versions(issue)
     shown = issue.get("display") or issue["signature"]
-    title = f"[QA] {component}: {shown[:120]}"
+    title = f"[QA] {component}: {shown}"
     version_tag = _version_tag(issue, software)
     if version_tag:
         title = f"{title} {version_tag}"

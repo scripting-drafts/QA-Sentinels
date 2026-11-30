@@ -255,7 +255,7 @@ run() {
 pstore_unit() {
   cat <<EOF
 [Unit]
-Description=Export $PROJECT_NAME pstore panic summaries
+Description=Export $PROJECT_NAME pstore panic summaries and traces
 Documentation=file://$ROOT/root/PSTORE.md
 After=systemd-pstore.service local-fs.target systemd-journald.service
 Wants=systemd-pstore.service

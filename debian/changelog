@@ -9,6 +9,16 @@ qa-sentinels (1.5.4) jammy; urgency=medium
   * Stop unit names such as ras-mc-ctl.service from tripping the
     kernel.hardware rule; RAS now requires a corrected/uncorrected/overflow
     condition.
+  * Resolve open faultcore.* findings when fault-core monitoring is disabled
+    or unconfigured, so removed Faultlab installs cannot keep producing stale
+    drafts.
+  * Keep ticket titles whole: drafts and their indexes no longer cut the
+    component signature at a fixed character limit.
+  * Export a bounded full panic trace from root pstore archives and attach it
+    to the hardware finding and ticket occurrence context, so stack frames
+    accompany the summary line.
+  * Refresh a manually held raise/ ticket in place when new evidence arrives,
+    keeping the operator's bucket hold while updating its content.
   * Bump the legal register and rules document to 1.5.4.
 
  -- Gerard Sala <creative.gsp@gmail.com>  Mon, 30 Nov 2026 11:00:00 +0100

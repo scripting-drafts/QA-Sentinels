@@ -351,6 +351,35 @@ class PstoreArchiveTests(unittest.TestCase):
             "canonical-kernel",
         )
 
+    def test_exported_trace_is_attached_to_the_finding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            archive = root / "179388882"
+            archive.mkdir()
+            (archive / "summary.txt").write_text(
+                "<0>[23627.542101] Kernel panic - not syncing: "
+                "stack-protector: Kernel stack is corrupted in: __schedule\n",
+                encoding="utf-8",
+            )
+            (archive / "trace.txt").write_text(
+                "Call Trace:\n"
+                " <TASK>\n"
+                " __schedule+0x66e/0x6a0\n"
+                " panic+0x234/0x2f0\n"
+                f" path {config.HOME}/private\n",
+                encoding="utf-8",
+            )
+            items, findings, has_pstore = hardware._pstore_findings(root)
+            item_text = dict(items)["pstore/179388882/trace"]
+
+        self.assertTrue(has_pstore)
+        self.assertIn("full panic trace:\nCall Trace:", findings[0]["detail"])
+        self.assertIn("__schedule+0x66e/0x6a0", findings[0]["detail"])
+        self.assertIn("/home/<user>/private", item_text)
+        self.assertNotIn(str(config.HOME), item_text)
+        self.assertIn("/home/<user>/private", findings[0]["detail"])
+        self.assertNotIn(str(config.HOME), findings[0]["detail"])
+
 
 if __name__ == "__main__":
     unittest.main()

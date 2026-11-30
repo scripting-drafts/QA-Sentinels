@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Export panic lines from root-only EFI pstore archives.
+# Export panic lines and traces from root-only EFI pstore archives.
 #
 # systemd-pstore moves /sys/fs/pstore to /var/lib/systemd/pstore/<epoch/10>
 # during the next boot. Those files are root-only, so the unprivileged sentinel
-# cannot read them. This script writes only the panic/oops lines to
-# var/pstore/<dir>/summary.txt with the repository owner's uid/gid and mode 0644.
+# cannot read them. This script writes the panic/oops lines to
+# var/pstore/<dir>/summary.txt and a bounded window around the last panic to
+# var/pstore/<dir>/trace.txt, owned by the repository owner and mode 0600.
 #
 # install.sh installs qa-pstore-export.service, which runs this after
 # systemd-pstore at boot. The same export can be run manually:
@@ -25,7 +26,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --refresh) REFRESH=1 ;;
         -h|--help)
-            sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+            sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
             exit 0
             ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
@@ -46,30 +47,58 @@ mkdir -p "$DST"
 chown "$OWNER" "$DST"
 chmod 0700 "$DST"
 
-tmp="$(mktemp)"
-trap 'rm -f "$tmp"' EXIT
+summary="$(mktemp)"
+full="$(mktemp)"
+trace="$(mktemp)"
+trap 'rm -f "$summary" "$full" "$trace"' EXIT
+
+TRACE_BEFORE=200
+TRACE_AFTER=1000
 
 for dir in "$SRC"/*; do
     [ -d "$dir" ] || continue
     name="$(basename "$dir")"
-    : > "$tmp"
+    : > "$summary"
+    : > "$full"
+    : > "$trace"
 
     # Prefer the decoded dmesg.txt; fall back to the raw EFI records.
     if [ -f "$dir/dmesg.txt" ]; then
-        grep -aE "$PATTERN" "$dir/dmesg.txt" >> "$tmp" || true
+        cat "$dir/dmesg.txt" >> "$full"
     else
         for part in "$dir"/dmesg-*; do
             [ -f "$part" ] || continue
-            grep -aE "$PATTERN" "$part" >> "$tmp" || true
+            cat "$part" >> "$full"
         done
     fi
 
-    [ -s "$tmp" ] || continue
+    grep -aE "$PATTERN" "$full" >> "$summary" || true
+    [ -s "$summary" ] || continue
+
+    # Keep the stack around the last panic/oops signature rather than only the
+    # matching line. A panic ends the record, so the frames are usually after
+    # the anchor; the leading window keeps the preceding context.
+    anchor="$(grep -anE "$PATTERN" "$full" | tail -n 1 | cut -d: -f1 || true)"
+    if [ -n "$anchor" ]; then
+        start=$((anchor - TRACE_BEFORE))
+        if [ "$start" -lt 1 ]; then
+            start=1
+        fi
+        end=$((anchor + TRACE_AFTER))
+        sed -n "${start},${end}p" "$full" > "$trace"
+    else
+        tail -n 500 "$full" > "$trace"
+    fi
 
     mkdir -p "$DST/$name"
     chown "$OWNER" "$DST/$name"
     chmod 0700 "$DST/$name"
-    install -m 0600 -o "${OWNER%%:*}" -g "${OWNER#*:}" "$tmp" "$DST/$name/summary.txt"
+    install -m 0600 -o "${OWNER%%:*}" -g "${OWNER#*:}" "$summary" "$DST/$name/summary.txt"
+    if [ -s "$trace" ]; then
+        install -m 0600 -o "${OWNER%%:*}" -g "${OWNER#*:}" "$trace" "$DST/$name/trace.txt"
+    else
+        rm -f "$DST/$name/trace.txt"
+    fi
 done
 
 if [ "$REFRESH" -eq 1 ] && [ -x "$ROOT/bin/qa" ]; then

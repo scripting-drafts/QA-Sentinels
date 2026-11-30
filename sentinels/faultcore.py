@@ -498,6 +498,22 @@ def _ab_findings(conn, path: str | Path | None = None) -> list[dict]:
     return out
 
 
+def resolve_disabled(conn) -> int:
+    """Close fault-core findings when the integration cannot be evaluated.
+
+    Without a configured core, ``findings()`` returns nothing, so an old
+    finding would otherwise stay open forever and keep producing stale drafts.
+    Re-enabling the integration creates fresh findings normally.
+    """
+    if config.FAULT_CORE_ENABLE and config.FAULT_CORE_CPUS:
+        return 0
+    cur = conn.execute(
+        "UPDATE findings SET status='resolved' WHERE status IN ('open','investigating')"
+        " AND rule LIKE 'faultcore.%'"
+    )
+    return cur.rowcount
+
+
 def findings(conn, *, cpu_root: str | Path | None = None,
              cgroup_root: str | Path | None = None,
              cmdline_path: str | Path = "/proc/cmdline",

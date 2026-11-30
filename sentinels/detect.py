@@ -399,6 +399,7 @@ def scan(conn, hours: int = 24) -> list[dict]:
             new.append(created)
     resolve_sysv_findings(conn)
     resolve_reclassified_findings(conn)
+    faultcore.resolve_disabled(conn)
     db.meta_set(conn, "last_finding_scan", iso(now))
     if backfill:
         db.meta_set(conn, backfill_key, iso(now))

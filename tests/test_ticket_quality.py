@@ -436,6 +436,13 @@ class DraftQualityTests(unittest.TestCase):
         self.assertIn("fresh Firefox profile", body)
         self.assertIn("about:crashes", body)
 
+    def test_long_ticket_titles_are_not_truncated(self):
+        issue = _issue()
+        full_title = "kernel: " + "x" * 240
+        issue["signature"] = issue["display"] = full_title
+        title, _body = self._draft(issue)
+        self.assertIn(full_title, title)
+
     def test_mozilla_event_does_not_get_browser_repro(self):
         row = {
             "ts": "2026-11-11T16:22:56Z",

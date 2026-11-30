@@ -547,6 +547,37 @@ class LayerTests(unittest.TestCase):
         ]
         self.assertEqual(open_rules, ["kernel.hardware"])
 
+    def test_disabled_faultcore_resolves_stale_findings(self):
+        from sentinels import faultcore
+
+        conn = self._conn()
+        for index, rule in enumerate((
+            "faultcore.lab.slice_missing",
+            "faultcore.isolation.missing",
+            "security.other",
+        )):
+            conn.execute(
+                "INSERT INTO findings(fingerprint,ts,last_ts,rule,severity,"
+                "subject,detail) VALUES(?,?,?,?,?,?,?)",
+                (f"fc-{index}", "2026-11-30T12:00:00Z",
+                 "2026-11-30T12:00:00Z", rule, "warning", "x", "detail"),
+            )
+        with mock.patch.object(faultcore.config, "FAULT_CORE_ENABLE", False), \
+             mock.patch.object(faultcore.config, "FAULT_CORE_CPUS", (2, 8)):
+            self.assertEqual(faultcore.resolve_disabled(conn), 2)
+            self.assertEqual(faultcore.resolve_disabled(conn), 0)
+        statuses = {
+            row["rule"]: row["status"] for row in conn.execute(
+                "SELECT rule,status FROM findings"
+            )
+        }
+        self.assertEqual(statuses["faultcore.lab.slice_missing"], "resolved")
+        self.assertEqual(statuses["faultcore.isolation.missing"], "resolved")
+        self.assertEqual(statuses["security.other"], "open")
+        with mock.patch.object(faultcore.config, "FAULT_CORE_ENABLE", True), \
+             mock.patch.object(faultcore.config, "FAULT_CORE_CPUS", (2, 8)):
+            self.assertEqual(faultcore.resolve_disabled(conn), 0)
+
     def test_event_reclassification_demotes_stored_noise(self):
         from sentinels import ingest
 
@@ -822,6 +853,8 @@ class DeploymentTests(unittest.TestCase):
         self.assertNotIn("install-pstore.sh", system)
         self.assertFalse((config.ROOT / "root" / "install-pstore.sh").exists())
         self.assertIn("--refresh", exporter)
+        self.assertIn("trace.txt", exporter)
+        self.assertIn("TRACE_BEFORE", exporter)
         self.assertIn("qa-pstore-export.service", uninstall)
         check = subprocess.run(["bash", "-n", str(config.ROOT / "root" / "pstore-export.sh")],
                                capture_output=True, text=True)
@@ -2523,6 +2556,61 @@ class RaiseGateTests(unittest.TestCase):
             self.assertEqual(result["viable"], 0)
             self.assertTrue(any(item["ticket"] == name
                                 for item in result["manual"]))
+
+    def test_manually_held_raise_ticket_refreshes_without_losing_the_hold(self):
+        import json
+        import pathlib
+        import tempfile
+        from unittest import mock
+        from sentinels import config, raise_ticket
+
+        conn = self._conn()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            name = "nvidia-manual"
+            evidence = root / "raise" / name / "evidence"
+            evidence.mkdir(parents=True)
+            (evidence / "manifest.json").write_text(json.dumps({
+                "vendor": "nvidia",
+                "signature": "NVRM: Xid (PCI:0000:01:00): 79",
+                "kind": "event", "bucket": "raise",
+                "generated": "2026-11-01T00:00:00Z",
+            }), encoding="utf-8")
+            (evidence / "lifecycle.jsonl").write_text(
+                json.dumps({
+                    "ts": "2026-11-01T00:00:00Z", "event": "classified",
+                    "from": "", "to": "raise", "reason": "first classification",
+                }) + "\n" + json.dumps({
+                    "ts": "2026-11-02T00:00:00Z", "event": "manual",
+                    "from": "rejected", "to": "raise",
+                    "reason": "operator restored to raise",
+                }) + "\n",
+                encoding="utf-8",
+            )
+            draft_path = root / "draft.md"
+            draft_path.write_text("# draft\n", encoding="utf-8")
+            conn.execute(
+                "INSERT INTO ticket_drafts(ts,vendor,path,title,issue_key)"
+                " VALUES(datetime('now'),'nvidia',?,?,'k1')",
+                (str(draft_path), "NVRM: Xid 79"),
+            )
+            issue = self._issue()
+            with mock.patch.object(config, "RAISE_DIR", root / "raise"), \
+                 mock.patch.object(config, "STANDBY_DIR", root / "standby"), \
+                 mock.patch.object(config, "REJECT_DIR", root / "rejected"), \
+                 mock.patch.object(raise_ticket.tickets, "collect_issues",
+                                   return_value=[issue]), \
+                 mock.patch.object(raise_ticket, "stage",
+                                   return_value={"directory": str(root / "raise" / name)}) as staged, \
+                 mock.patch.object(raise_ticket.report, "append_journal"):
+                result = raise_ticket.run(conn, notify_ready=False)
+            staged.assert_called_once()
+            self.assertTrue((root / "raise" / name).exists())
+            self.assertTrue(any(item["ticket"] == name and item.get("refreshed")
+                                for item in result["manual"]))
+            index = (root / "raise" / "INDEX.md").read_text()
+            self.assertIn("Held in raise (manual)", index)
+            self.assertIn(name, index)
 
     def test_legacy_rows_evidence_is_normalized(self):
         import json
