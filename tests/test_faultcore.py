@@ -256,14 +256,20 @@ class TopologyTests(unittest.TestCase):
                    "physical_id": None, "configured": [2, 8]}
         retired = {"present": None, "state": "retired", "logical": [],
                    "physical_id": None, "configured": [2, 8]}
+        unconfigured = {"present": None, "state": "unconfigured", "logical": [],
+                        "physical_id": None, "configured": []}
         self.assertIn("present", faultcore.presence(present))
         self.assertIn("absent", faultcore.presence(absent))
         self.assertIn("unknown", faultcore.presence(unknown))
         self.assertIn("retired", faultcore.presence(retired))
         self.assertIn("undetermined", faultcore.presence(retired))
+        self.assertIn("not configured", faultcore.presence(unconfigured))
         self.assertEqual(faultcore.theme_tag(present), "physical core 2 present")
         self.assertEqual(faultcore.theme_tag(absent), "fault core (CPUs 2,8) absent")
         self.assertEqual(faultcore.theme_tag(retired), "")
+        self.assertEqual(faultcore.theme_tag(unconfigured), "")
+        self.assertFalse(faultcore.ticket_state_visible(unconfigured))
+        self.assertTrue(faultcore.ticket_state_visible(absent))
         self.assertEqual(faultcore.cpu_set(present), "2, 8")
         self.assertEqual(
             faultcore.presence_summary(present),
@@ -325,6 +331,12 @@ class TicketThemeTests(unittest.TestCase):
         return {"present": None, "state": "offline", "logical": [],
                 "physical_id": None, "configured": [2, 8], "degraded": [2, 8]}
 
+    def _unconfigured(self):
+        return {"present": None, "state": "unconfigured", "logical": [],
+                "physical_id": None, "configured": [], "degraded": [],
+                "physical_cores": None, "logical_cpus": 12,
+                "source": "unconfigured"}
+
     def test_title_and_environment_state_presence(self):
         with mock.patch.object(tickets.faultcore, "topology", return_value=self._present()):
             title, body = tickets._draft(self._issue(), None, {}, False)
@@ -370,6 +382,19 @@ class TicketThemeTests(unittest.TestCase):
         self.assertNotIn("CPUs: 2, 8", body.split("## Reproduction")[0])
         self.assertNotIn("## Fault core (CPUs 2,8) correlation", body)
         self.assertIn("Reproduction viability: **~20%**", body)
+
+    def test_title_and_environment_state_unconfigured(self):
+        with mock.patch.object(tickets.faultcore, "topology",
+                               return_value=self._unconfigured()):
+            title, body = tickets._draft(self._issue(), None, {}, False)
+        self.assertNotIn("[fault core", title.lower())
+        self.assertNotIn("not configured", title.lower())
+        self.assertNotIn("not configured", body.lower())
+        self.assertNotIn("FAULT_CPUS", body)
+        self.assertNotIn("## Fault core", body)
+        self.assertNotIn("no fault core is configured", body.lower())
+        self.assertIn("- OS:", body)
+        self.assertIn("Reproduction viability: **~50%**", body)
 
     def test_non_default_configured_cpus_drive_the_labels(self):
         present = {"present": True, "state": "present", "logical": [4, 10],

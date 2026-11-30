@@ -1,7 +1,7 @@
 # QA Sentinels rules and checks
 
 This register describes every finding rule and operational check implemented by
-QA Sentinels `1.5.3`. Rules are code, not policy prose: the linked module is the
+QA Sentinels `1.5.4`. Rules are code, not policy prose: the linked module is the
 authoritative implementation.
 
 ## Severity model
@@ -16,6 +16,13 @@ authoritative implementation.
 Findings are deduplicated by fingerprint. Repeated journal rules are grouped by
 a stable signature and show an occurrence count. `critical` findings do not
 automatically submit tickets; drafts remain human-reviewed.
+
+When `systemd` runs at `LogLevel=debug`, PID 1 logs its own D-Bus traffic, unit
+file enumeration and ignored teardown failures. Those records are manager
+bookkeeping, not system state: common chatter classifies as `noise`, other PID 1
+debug records stay at `info`, and neither enters findings, correlation, tickets
+or occurrence context. Stored events are re-scored in place when the rules
+change; the raw journal record is preserved.
 
 ## Probe provenance
 
@@ -54,7 +61,7 @@ Implemented in `sentinels/detect.py`.
 
 | Rule | Severity | Trigger |
 |---|---|---|
-| `kernel.hardware` | critical | MCE, machine check, hardware error, EDAC, or RAS message; rasdaemon tracepoint enable/disable status lines are excluded |
+| `kernel.hardware` | critical | MCE, machine check, hardware error, EDAC, or a RAS corrected/uncorrected/overflow error; rasdaemon tracepoint control lines and unit names such as `ras-mc-ctl.service` are excluded |
 | `kernel.oops` | critical | Kernel panic, oops, BUG, general protection fault, soft/hard lockup, hung task, or watchdog BUG |
 | `memory.oom` | critical | Out-of-memory or OOM-kill message |
 | `gpu.xid` | critical | NVIDIA Xid or GPU has fallen off the bus |

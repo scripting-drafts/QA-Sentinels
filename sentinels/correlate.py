@@ -125,8 +125,10 @@ def clusters_for_boot(conn, boot: dict) -> list[dict]:
         view = row.get("last_ts") or row.get("ts")
         if view is None or not (start <= view <= end):
             continue
-        vendor, component = component_for_event(row.get("unit"), row.get("message"))
         message = row.get("message") or ""
+        if classify.classify(message) == "noise":
+            continue
+        vendor, component = component_for_event(row.get("unit"), message)
         signature = classify.signature(message)
         bump(
             vendor, component, signature,
@@ -244,6 +246,9 @@ def aggregate(conn, days: int = 30) -> list[dict]:
         (since,),
     ):
         row = dict(row)
+        display = row.get("display") or row["signature"]
+        if classify.classify(display) == "noise":
+            continue
         key = (row["vendor"], row["signature"])
         item = groups.setdefault(
             key,

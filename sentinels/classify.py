@@ -24,7 +24,8 @@ from . import crash
 CRITICAL_PATTERNS = [
     r"\bpanic\b", r"\bkernel panic\b", r"\boops\b", r"\bBUG:", r"\bWARNING: CPU:",
     r"general protection fault", r"\bMCE\b", r"machine check", r"hardware error",
-    r"\bEDAC\b", r"\bRAS\b", r"mce: ", r"\bXid\b",
+    r"\bEDAC\b", r"\bRAS\b[^\n]*\b(?:error|corrected|uncorrected|overflow)\b",
+    r"mce: ", r"\bXid\b",
     r"NVRM: .*(?:Xid|error|fatal|assert|GPU has fallen|video memory|out of memory)",
     r"watchdog: BUG",
     r"soft lockup", r"hard lockup", r"hung task", r"out of memory", r"oom-kill",
@@ -46,6 +47,33 @@ WARNING_PATTERNS = [
     r"unable to", r"not responding", r"slow", r"stall",
 ]
 
+# With LogLevel=debug, PID 1 writes its own D-Bus and unit bookkeeping to the
+# journal. Those lines describe the manager, not the monitored system: they
+# contain ``error-name=n/a``, enumerate unit files such as
+# ``ras-mc-ctl.service``, and report transient bus failures during shutdown.
+# Match the record shape rather than one host's unit names.
+SYSTEMD_INTERNAL_NOISE = [
+    r"^(?:Got|Sent|Received) message type="
+    r"(?:method_call|method_return|signal|error)\b",
+    r"^unit_file_build_name_map:",
+    r"^Found unit .* at /.* \(regular file\)",
+    r"^varlink(?:-\d+-\d+)?: (?:Sending|Received) message:",
+    r"^Registering bus object implementation for path=",
+    r"^Bus manager ",
+    r"^Successfully mounted .* to ",
+    r"^Applying namespace mount on ",
+    r"^Bind-mounting ",
+    r"^\S+\.(?:service|socket|target|mount|automount|device|scope|slice|"
+    r"swap|path|timer): Changed [a-z-]+ -> [a-z-]+",
+    r"(?:^|\s)Failed to (?:send|remove) unit (?:change|remove) signal\b"
+    r".*\bConnection reset by peer\b",
+    r"(?:^|\s)Failed to enqueue .* job, ignoring:",
+    # systemd states that it ignored a non-fatal teardown failure; it is
+    # manager bookkeeping, not a broken service.
+    r"(?:^|\s)Failed to .*\bignoring:",
+    r"^Configuration file .* is marked world-inaccessible\.",
+]
+
 NOISE_PATTERNS = [
     r"Californ(?:ia|ie) institute of Technology",  # NVIDIA EDID spam
     r"NVIDIA\(GPU-0\): .*maximum pixel clock",
@@ -64,7 +92,7 @@ NOISE_PATTERNS = [
     r"Server terminated successfully",
     r"\(EE\) event\d+ - .*client bug: event processing lagging",
     r"NVRM: loading NVIDIA",
-]
+] + SYSTEMD_INTERNAL_NOISE
 
 # rasdaemon reports tracepoint management as "<subsys>:<event> event enabled"
 # (or "Enabled event <subsys>:<event>").  The "mce:" prefix is a tracepoint

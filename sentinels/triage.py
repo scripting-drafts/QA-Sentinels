@@ -12,7 +12,7 @@ import json
 import re
 from datetime import timedelta
 
-from . import config, db
+from . import classify, config, db
 from .util import iso, parse_iso, read_text, redact, sha256_text, utcnow
 
 VERDICT_ORDER = {"confirmed": 0, "suspected": 1, "unresolved": 2, "control": 3}
@@ -109,7 +109,10 @@ def refresh(conn, days: int = 30, persist_files: bool = True) -> dict:
         " ORDER BY ts DESC LIMIT 20000",
         (since,),
     ):
-        if event_is_faultcore(row["message"] or ""):
+        message = row["message"] or ""
+        if classify.classify(message) == "noise":
+            continue
+        if event_is_faultcore(message):
             candidates.append(_candidate_from_event(dict(row)))
 
     now = iso()

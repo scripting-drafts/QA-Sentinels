@@ -608,6 +608,8 @@ def _db_event_rows(conn, issue: dict) -> list[dict]:
             selected = []
         for record in selected:
             item = dict(record)
+            if classify.classify(item.get("message") or "") == "noise":
+                continue
             key = item.get("id") or (item.get("fingerprint"), item.get("ts"))
             if key in seen:
                 continue
@@ -623,7 +625,10 @@ def _db_event_rows(conn, issue: dict) -> list[dict]:
                 f"SELECT * FROM events WHERE boot_id IN ({placeholders}) ORDER BY ts",
                 tuple(boots),
             ).fetchall()
-            return [dict(item) for item in selected]
+            return [
+                dict(item) for item in selected
+                if classify.classify(item["message"] or "") != "noise"
+            ]
         except Exception:  # noqa: BLE001
             return []
     for when in times:
@@ -638,7 +643,10 @@ def _db_event_rows(conn, issue: dict) -> list[dict]:
         except Exception:  # noqa: BLE001
             selected = []
         if selected:
-            return [dict(item) for item in selected]
+            return [
+                dict(item) for item in selected
+                if classify.classify(item["message"] or "") != "noise"
+            ]
     return []
 
 

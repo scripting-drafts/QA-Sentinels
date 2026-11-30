@@ -48,6 +48,18 @@ class MatchTests(unittest.TestCase):
             shutdown._match(_entry("Started OpenBSD Secure Shell server."))
         )
 
+    def test_systemd_debug_teardown_is_not_a_failure(self):
+        for message in (
+            "home.mount: Failed to send unit change signal for home.mount: "
+            "Connection reset by peer",
+            "Failed to remove unit remove signal for var.mount: "
+            "Connection reset by peer",
+            "gdm.service: Failed to enqueue OnFailure=plymouth-quit.service "
+            "job, ignoring: Transaction is destructive",
+        ):
+            with self.subTest(message=message):
+                self.assertIsNone(shutdown._match(_entry(message)))
+
     def test_strict_redaction_keeps_path_shape(self):
         with mock.patch.object(util, "_USER", "alice"):
             item = shutdown._match(_entry("Failed to start /home/alice/bin/tool"))

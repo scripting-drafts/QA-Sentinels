@@ -34,10 +34,12 @@ def crashes_since(conn, since_iso: str):
 
 
 def _event_groups(rows) -> list[dict]:
-    from .classify import signature
+    from .classify import classify, signature
 
     groups: dict[tuple[str, str], dict] = {}
     for row in rows:
+        if classify(row["message"]) == "noise":
+            continue
         sig = signature(row["message"])
         unit = (row["unit"] or "").split(".")[0]
         key = (unit, sig)
@@ -456,7 +458,8 @@ def build_report(conn, kind: str = "daily", hours: int = 24) -> tuple[str, str]:
         prev_count, prev_lines = boot.journal_tail("-1")
         _cur_count, cur_lines = boot.journal_tail("0", tail_only=True)
         cur_flag = conn.execute(
-            "SELECT severity, COALESCE(SUM(count),0) n FROM events WHERE ts>=? GROUP BY severity",
+            "SELECT severity, COALESCE(SUM(count),0) n FROM events"
+            " WHERE ts>=? AND severity!='noise' GROUP BY severity",
             (boot_info["boot_time"],),
         ).fetchall()
         cur_total = sum(int(r["n"]) for r in cur_flag)

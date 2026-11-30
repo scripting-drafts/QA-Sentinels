@@ -287,18 +287,24 @@ def integration_state() -> str:
     return f"enabled; {state}"
 
 
+_TICKET_HIDDEN_STATES = frozenset({"offline", "retired", "unconfigured"})
+
+
+def ticket_state_visible(topo: dict) -> bool:
+    """True when a ticket may name the fault core's state."""
+    return topo.get("state") not in _TICKET_HIDDEN_STATES
+
+
 def theme_tag(topo: dict) -> str:
-    state = topo.get("state")
-    if state in ("retired", "offline"):
+    if not ticket_state_visible(topo):
         return ""
+    state = topo.get("state")
     if state == "changed":
         return f"{label(topo)} mapping changed"
     if topo.get("present") is True:
         return f"{label(topo)} present"
     if topo.get("present") is False:
         return f"{label(topo)} absent"
-    if state == "unconfigured":
-        return "fault core not configured"
     return f"{label(topo)} unknown"
 
 

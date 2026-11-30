@@ -13,6 +13,15 @@ from . import classify, config, db, shutdown
 from .util import iso, parse_iso, run, sha256_text, utcnow
 
 
+# Bump when a noise pattern changes what an already stored event means.
+RECLASSIFY_VERSION = "2026-11-30-systemd-debug-v4"
+
+
+def _pid1_debug(priority: int | None, comm) -> bool:
+    """True for PID 1's own ``LogLevel=debug`` bookkeeping."""
+    return priority == 7 and str(comm or "") == "systemd"
+
+
 # ---------------------------------------------------------------- journal
 def _journal_args(after: str | None) -> list[str]:
     args = ["journalctl", "--no-pager", "-o", "json", "-p", config.JOURNAL_PRIORITY]
@@ -33,6 +42,47 @@ def _message(entry: dict) -> str:
     if not msg:
         return ""
     return str(msg).replace("\x00", "")
+
+
+def reclassify_events(conn, force: bool = False) -> int:
+    """Re-score stored events with the current noise rules.
+
+    A journal level change (or a new noise rule) can leave old rows with a
+    severity that no longer reflects triage. The raw journal JSON is kept, so
+    this changes visibility only: noise stops reaching findings, tickets and
+    correlation.
+    """
+    marker = "event_reclassify_version"
+    if not force and db.meta_get(conn, marker) == RECLASSIFY_VERSION:
+        return 0
+    changed = 0
+    rows = conn.execute(
+        "SELECT id, message, raw, severity FROM events WHERE severity != 'noise'"
+    ).fetchall()
+    for row in rows:
+        priority = None
+        raw: dict = {}
+        try:
+            raw = json.loads(row["raw"] or "{}")
+            if not isinstance(raw, dict):
+                raise ValueError("raw event is not an object")
+            priority = int(raw["PRIORITY"]) if "PRIORITY" in raw else None
+        except (AttributeError, KeyError, TypeError, ValueError):
+            pass
+        severity = classify.classify(row["message"] or "", priority)
+        if _pid1_debug(priority, raw.get("_COMM")) and severity not in (
+            "noise", "critical"
+        ):
+            # PID 1 debug lines are manager bookkeeping even when their text
+            # contains words such as "error". Keep them as evidence, not triage.
+            severity = "info"
+        if severity != row["severity"]:
+            conn.execute(
+                "UPDATE events SET severity=? WHERE id=?", (severity, row["id"])
+            )
+            changed += 1
+    db.meta_set(conn, marker, RECLASSIFY_VERSION)
+    return changed
 
 
 def ingest_journal(conn) -> int:
@@ -79,6 +129,9 @@ def ingest_journal(conn) -> int:
         sev = classify.classify(msg, prio)
         if sev == "noise":
             continue
+        if _pid1_debug(prio, entry.get("_COMM")) and sev != "critical":
+            # Stored for the record, but never a finding, correlation or ticket.
+            sev = "info"
         pid = entry.get("_PID")
         try:
             pid = int(pid)
@@ -486,7 +539,11 @@ def backfill_crash_components(conn, limit: int = 500) -> int:
 
 def ingest_all(conn) -> dict:
     result = {"journal": 0, "shutdown": 0, "coredumps": 0, "minidumps": 0,
-              "components_backfilled": 0}
+              "components_backfilled": 0, "reclassified": 0}
+    try:
+        result["reclassified"] = reclassify_events(conn)
+    except Exception as exc:  # noqa: BLE001
+        result["reclassify_error"] = str(exc)[:300]
     try:
         result["components_backfilled"] = backfill_crash_components(conn)
     except Exception as exc:  # noqa: BLE001

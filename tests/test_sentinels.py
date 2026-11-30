@@ -84,6 +84,43 @@ class ClassificationTests(unittest.TestCase):
             with self.subTest(message=message):
                 self.assertEqual(classify.classify(message, 4), "noise")
 
+    def test_systemd_debug_chatter_is_noise(self):
+        for message in (
+            "Got message type=method_call sender=:1.1048 "
+            "destination=org.freedesktop.systemd1 error-name=n/a error-message=n/a",
+            "Sent message type=signal sender=n/a path=/org/freedesktop/systemd1 "
+            "member=UnitNew cookie=25886 reply_cookie=0 error-name=n/a",
+            "unit_file_build_name_map: normal unit file: "
+            "/usr/lib/systemd/system/ras-mc-ctl.service",
+            "Found unit ras-mc-ctl.service at "
+            "/usr/lib/systemd/system/ras-mc-ctl.service (regular file)",
+            "ras-mc-ctl.service: Changed dead -> exited",
+            "Failed to send unit change signal for snap.k8s.kubelet.service: "
+            "Connection reset by peer",
+            "gdm.service: Failed to enqueue OnFailure=plymouth-quit.service job, "
+            "ignoring: Transaction for plymouth-quit.service/start is destructive",
+            "gvfs-daemon.service: Failed to kill control group "
+            "/user.slice/user-1000.slice/user@1000.service/session.slice/"
+            "gvfs-daemon.service, ignoring: Operation not permitted",
+            "Configuration file /etc/systemd/system/qa-sentinel-deep.path is "
+            "marked world-inaccessible.",
+        ):
+            with self.subTest(message=message):
+                self.assertEqual(classify.classify(message, 7), "noise")
+
+    def test_ras_unit_name_is_not_a_hardware_error(self):
+        self.assertNotEqual(
+            classify.classify("unit_file_build_name_map: normal unit file: "
+                              "/usr/lib/systemd/system/ras-mc-ctl.service"),
+            "critical",
+        )
+        self.assertEqual(
+            classify.classify("EDAC MC0: 1 CE memory read error on CPU_SrcID#0"),
+            "critical",
+        )
+        self.assertEqual(
+            classify.classify("RAS: corrected error on CPU 2"), "critical")
+
     def test_plain_failure_is_error(self):
         self.assertEqual(classify.classify("Failed to start unit: input/output error"), "error")
 
@@ -229,6 +266,32 @@ class TicketCorrelationTests(unittest.TestCase):
         vendors = {i["vendor"] for i in issues}
         self.assertIn("mozilla", vendors)
         self.assertIn("hardware", vendors)
+
+    def test_systemd_debug_chatter_is_not_a_ticket_issue(self):
+        from sentinels import tickets
+        from sentinels.util import iso
+
+        conn = self._conn()
+        conn.execute("DELETE FROM crashes")
+        conn.execute(
+            "INSERT INTO events(ts,boot_id,source,severity,unit,pid,comm,"
+            "message,fingerprint,raw,count,last_ts) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (iso(), "b", "journal", "error", "init.scope", 1, "systemd",
+             "Sent message type=signal sender=n/a path=/org/freedesktop/systemd1 "
+             "member=UnitNew error-name=n/a", "noise-event", "{}", 4, iso()),
+        )
+        conn.execute(
+            "INSERT INTO findings(fingerprint,ts,last_ts,rule,severity,subject,detail)"
+            " VALUES(?,?,?,?,?,?,?)",
+            ("noise-finding", iso(), iso(), "systemd.shutdown", "error", "init",
+             "home.mount: Failed to send unit change signal for home.mount: "
+             "Connection reset by peer"),
+        )
+        issues = tickets._collect_issues(conn, days=7)
+        self.assertFalse(
+            any("Sent message type=" in i["signature"] for i in issues))
+        self.assertFalse(
+            any(i["signature"].startswith("systemd.shutdown:") for i in issues))
 
     def test_draft_preserves_producer_fault_core_context(self):
         from sentinels import tickets
@@ -431,6 +494,89 @@ class LayerTests(unittest.TestCase):
         self.assertEqual(len(hardware), 1)
         self.assertIn("Hardware Error", hardware[0]["detail"])
         self.assertNotIn("mce_record", hardware[0]["detail"])
+
+    def test_debug_chatter_does_not_become_a_finding(self):
+        from sentinels import detect
+
+        conn = self._conn()
+        messages = (
+            "Found unit ras-mc-ctl.service at "
+            "/usr/lib/systemd/system/ras-mc-ctl.service (regular file)",
+            "Got message type=method_call sender=:1.42 error-name=n/a",
+            "Failed to send unit remove signal for var.mount: Connection reset by peer",
+            "mce: [Hardware Error]: CPU 2: Machine Check",
+        )
+        for index, message in enumerate(messages):
+            conn.execute(
+                "INSERT INTO events(ts,boot_id,source,severity,unit,pid,comm,"
+                "message,fingerprint,raw) VALUES('2026-11-30T12:00:00Z','b',"
+                "'journal','error','init.scope',1,'systemd',?,?,'{}')",
+                (message, f"dbg-{index}"),
+            )
+        findings = detect._event_findings(conn, "1970-01-01T00:00:00Z")
+        self.assertEqual([f["rule"] for f in findings], ["kernel.hardware"])
+        self.assertIn("Hardware Error", findings[0]["detail"])
+
+    def test_reclassified_findings_are_resolved(self):
+        from sentinels import detect
+
+        conn = self._conn()
+        rows = (
+            ("kernel.hardware", "Found unit ras-mc-ctl.service at "
+             "/usr/lib/systemd/system/ras-mc-ctl.service (regular file)"),
+            ("systemd.shutdown", "home.mount: Failed to send unit change signal "
+             "for home.mount: Connection reset by peer"),
+            ("systemd.shutdown",
+             "gdm.service: Failed to enqueue OnFailure=plymouth-quit.service "
+             "job, ignoring: Transaction is destructive"),
+            ("kernel.hardware",
+             "mce: [Hardware Error]: CPU 2: Machine Check"),
+        )
+        for index, (rule, detail) in enumerate(rows):
+            conn.execute(
+                "INSERT INTO findings(fingerprint,ts,last_ts,rule,severity,"
+                "subject,detail) VALUES(?,?,?,?,?,?,?)",
+                (f"old-{index}", "2026-11-30T12:00:00Z",
+                 "2026-11-30T12:00:00Z", rule, "critical", "kernel", detail),
+            )
+        self.assertEqual(detect.resolve_reclassified_findings(conn), 3)
+        open_rules = [
+            row["rule"] for row in conn.execute(
+                "SELECT rule FROM findings WHERE status='open'"
+            )
+        ]
+        self.assertEqual(open_rules, ["kernel.hardware"])
+
+    def test_event_reclassification_demotes_stored_noise(self):
+        from sentinels import ingest
+
+        conn = self._conn()
+        rows = (
+            ("error", "Got message type=method_call sender=:1.42 "
+             "error-name=n/a", '{"PRIORITY":"7"}'),
+            ("error", "Failed to start OpenBSD Secure Shell server.",
+             '{"PRIORITY":"3"}'),
+            ("critical", "Found unit ras-mc-ctl.service at "
+             "/usr/lib/systemd/system/ras-mc-ctl.service (regular file)",
+             '{"PRIORITY":"7"}'),
+            ("error", "dbus call failed with error",
+             '{"PRIORITY":"7","_COMM":"systemd"}'),
+        )
+        for index, (severity, message, raw) in enumerate(rows):
+            conn.execute(
+                "INSERT INTO events(ts,boot_id,source,severity,unit,pid,comm,"
+                "message,fingerprint,raw) VALUES('2026-11-30T12:00:00Z','b',"
+                "'journal',?,'init.scope',1,'systemd',?,?,?)",
+                (severity, message, f"rc-{index}", raw),
+            )
+        self.assertEqual(ingest.reclassify_events(conn, force=True), 3)
+        severities = [
+            row["severity"] for row in conn.execute(
+                "SELECT severity FROM events ORDER BY id"
+            )
+        ]
+        self.assertEqual(severities, ["noise", "error", "noise", "info"])
+        self.assertEqual(ingest.reclassify_events(conn), 0)
 
     def test_noncritical_kernel_warnings_become_findings(self):
         from sentinels import detect
@@ -1841,6 +1987,26 @@ class CorrelationTests(unittest.TestCase):
         self.assertTrue(nvidia, ready)
         self.assertEqual(nvidia[0]["boots"], 2)
         self.assertEqual(nvidia[0]["repeat_rate"], 1.0)
+
+    def test_systemd_debug_chatter_never_becomes_a_correlation(self):
+        from datetime import timedelta
+        from sentinels import correlate
+        from sentinels.util import parse_iso
+
+        conn = self._conn()
+        first, second = self._stops(conn)
+        for i, stop in enumerate((first, second)):
+            ts = (parse_iso(stop) - timedelta(minutes=1)).strftime(
+                "%Y-%m-%dT%H:%M:%SZ")
+            self._event(
+                conn, f"boot{'AB'[i]}", ts,
+                "Sent message type=signal sender=n/a path=/org/freedesktop/"
+                "systemd1 member=UnitNew cookie=25 error-name=n/a",
+                f"noise{i}", count=5, unit="init.scope",
+            )
+        summary = correlate.correlate(conn, days=30, notify=False)
+        self.assertEqual(summary["clusters"], 0)
+        self.assertEqual(correlate.ticket_candidates(conn, days=30), [])
 
     def test_single_stop_is_not_consistent_enough(self):
         from datetime import timedelta

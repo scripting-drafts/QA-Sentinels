@@ -14,8 +14,11 @@ from .util import iso, parse_iso, sha256_text, utcnow
 
 # journal rules, highest severity first
 EVENT_RULES = [
+    # Bare "ras" also matches unit files such as ras-mc-ctl.service; the RAS
+    # pattern therefore requires a corrected/uncorrected/overflow condition.
     ("kernel.hardware", "critical",
-     re.compile(r"(?i)\b(?:mce|machine check|hardware error|edac|ras)\b")),
+     re.compile(r"(?i)(?:\b(?:mce|machine check|hardware error|edac)\b|"
+                r"\bRAS\b[^\n]*\b(?:error|corrected|uncorrected|overflow)\b)")),
     ("kernel.oops", "critical",
      re.compile(r"(?i)kernel panic|\boops\b|BUG:|general protection fault|"
                 r"soft lockup|hard lockup|hung task|watchdog: BUG")),
@@ -195,6 +198,8 @@ def _event_findings(conn, since: str) -> list[dict]:
         msg = row["message"] or ""
         if classify.tracepoint_control(msg):
             continue
+        if classify.classify(msg) == "noise":
+            continue
         if SELF_NOISE.search(msg):
             continue
         if compat.ignore_sysv_failure(msg):
@@ -335,6 +340,33 @@ def resolve_sysv_findings(conn) -> int:
     return resolved
 
 
+def resolve_reclassified_findings(conn) -> int:
+    """Close findings that the current rules no longer support.
+
+    A noise rule can arrive after a finding was created, especially when the
+    journal level changes to debug. Re-check the stored detail against the
+    rule that produced it; the original event row and detail are preserved.
+    """
+    predicates = {
+        rule: pattern for rule, _severity, pattern in EVENT_RULES + WATCH_RULES
+    }
+    resolved = 0
+    for row in conn.execute(
+        "SELECT id, rule, detail FROM findings WHERE status IN ('open','investigating')"
+    ):
+        detail = row["detail"] or ""
+        stale = classify.classify(detail) == "noise"
+        pattern = predicates.get(row["rule"])
+        if pattern is not None and not stale:
+            stale = pattern.search(detail) is None
+        if stale:
+            conn.execute(
+                "UPDATE findings SET status='resolved' WHERE id=?", (row["id"],)
+            )
+            resolved += 1
+    return resolved
+
+
 def scan(conn, hours: int = 24) -> list[dict]:
     """Run layer-1 rules; return only newly created findings."""
     last = db.meta_get(conn, "last_finding_scan")
@@ -366,6 +398,7 @@ def scan(conn, hours: int = 24) -> list[dict]:
         if created:
             new.append(created)
     resolve_sysv_findings(conn)
+    resolve_reclassified_findings(conn)
     db.meta_set(conn, "last_finding_scan", iso(now))
     if backfill:
         db.meta_set(conn, backfill_key, iso(now))

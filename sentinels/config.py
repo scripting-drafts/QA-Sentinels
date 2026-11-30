@@ -357,7 +357,7 @@ LSM_ROOT_HANDOFF_MAX_AGE_S = max(
 # opt-in because full-priority ingest and forever retention can fill a disk.
 FULL_CAPTURE = os.environ.get("QA_FULL_CAPTURE", "0").lower() in ("1", "yes", "true", "on")
 KEEP_FOREVER = os.environ.get("QA_KEEP_FOREVER", "0").lower() in ("1", "yes", "true", "on")
-JOURNAL_PRIORITY = os.environ.get("QA_JOURNAL_PRIORITY", "info" if FULL_CAPTURE else "warning")
+JOURNAL_PRIORITY = os.environ.get("QA_JOURNAL_PRIORITY", "info" if FULL_CAPTURE else "debug")
 MAX_TICKETS = int(os.environ.get("QA_MAX_TICKETS", "10"))       # 0 = no cap
 EVIDENCE_EVENT_LIMIT = int(os.environ.get("QA_EVIDENCE_EVENT_LIMIT", "5000"))  # 0 = all
 MIN_FREE_MIB = int(os.environ.get("QA_MIN_FREE_MIB", "1024"))

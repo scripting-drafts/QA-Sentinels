@@ -131,7 +131,7 @@ def _environment(topology: dict | None = None, issue: dict | None = None,
         f"- Kernel: {read_text('/proc/sys/kernel/osrelease')}",
         f"- CPU: {cpu or 'unknown'} ({topo.get('logical_cpus') or os.cpu_count()} logical CPUs)",
     ]
-    if topo.get("state") not in ("retired", "offline"):
+    if faultcore.ticket_state_visible(topo):
         lines.append(
             f"- {faultcore.display_label(topo)}: {faultcore.presence(topo)}")
     lines.append(f"- Memory: {human_bytes(mem_kb)}")
@@ -313,9 +313,7 @@ def _reproduction_viability(topo: dict, vendor: str) -> str:
                 "**~35%** — the configured fault core is absent; only an "
                 "approximate control-core comparison is possible.")
         if state == "unconfigured":
-            return (
-                "**~50%** — no fault core is configured; reproduction depends "
-                "on the available hardware.")
+            return "**~50%** — reproduction depends on the available hardware."
         return (
             "**~50%** — the fault-core topology is undetermined; reproduction "
             "depends on the host.")
@@ -453,11 +451,16 @@ def collect_issues(conn, days: int = 7, include_local: bool = False) -> list[dic
         add(vendor, sig, "crash", c)
 
     for e in events:
-        vendor = classify.vendor_for(e.get("unit") or "", e.get("message") or "")
-        sig = classify.signature(e.get("message") or "")
+        message = e.get("message") or ""
+        if classify.classify(message) == "noise":
+            continue
+        vendor = classify.vendor_for(e.get("unit") or "", message)
+        sig = classify.signature(message)
         add(vendor, sig, "event", e)
 
     for finding in findings:
+        if classify.classify(finding.get("detail") or "") == "noise":
+            continue
         vendor = classify.vendor_for_finding(
             finding.get("rule") or "",
             finding.get("subject") or "",
@@ -717,7 +720,7 @@ def _draft(issue: dict, bundle: dict | None, identity: dict, consent: bool,
         lines += ["## Classification", "", *routing, ""]
     if issue.get("notes"):
         lines += ["## Consistency", "", issue["notes"], ""]
-    if topo.get("state") not in ("retired", "offline"):
+    if faultcore.ticket_state_visible(topo):
         lines += [
             f"## {faultcore.display_label(topo)} correlation — {faultcore.presence_summary(topo)}",
             "",

@@ -557,7 +557,7 @@ def replay(conn) -> int:
             if not msg:
                 continue
             severity = str(item.get("severity") or "")
-            if severity == "noise":
+            if severity == "noise" or classify.classify(msg) == "noise":
                 continue
             ts = str(item.get("ts") or record.get("captured_ts") or iso())
             last_ts = str(item.get("last_ts") or ts)
