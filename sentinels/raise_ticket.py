@@ -317,9 +317,8 @@ def _pstore_detail_digest(issue: dict) -> str:
     The re-observation count changes on every hardware run; the detail text is
     the stable part that says whether a new trace or archive is present.
     """
-    return sha256_text("\n".join(
-        str(row.get("detail") or "") for row in issue.get("rows") or []
-    ))
+    details = [str(row.get("detail") or "") for row in issue.get("rows") or []]
+    return sha256_text(json.dumps(details, ensure_ascii=False, separators=(",", ":")))
 
 
 def _already_staged(directory, issue: dict, bucket: str = "raise") -> bool:

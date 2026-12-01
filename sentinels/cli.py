@@ -847,10 +847,13 @@ def cmd_status(args) -> int:
         ).fetchall()
         dsum = ", ".join(f"{r['status']}={r['n']}" for r in drows) or "none"
         p2 = _layer2_state()
+        path_state = "armed" if p2["deployed"] else "not deployed"
+        if p2["deployed"] and not p2["readable"]:
+            path_state += f" (units root-only; run: {config.BIN / 'qa'} deploy-layer2)"
         print(
             f"  layer2        : deep runs: {dsum}; "
             f"pending requests: {len(deep.pending_requests())}; "
-            f"path unit: {'armed' if p2['deployed'] else 'not deployed'}"
+            f"path unit: {path_state}"
         )
         ebpf_ok, ebpf_detail = _ebpf_state()
         print(f"  eBPF          : {'built' if ebpf_ok else 'stale/missing'} ({ebpf_detail})")
@@ -981,7 +984,12 @@ def cmd_preflight(args) -> int:
         failed += 0 if ok else 1
     priv = deep.privilege()
     state = _layer2_state()
-    if priv["ok"]:
+    if state["deployed"] and not state["readable"]:
+        layer2 = (
+            "armed via qa-sentinel-deep.path, but the unit files are root-only; "
+            "run: bin/qa deploy-layer2"
+        )
+    elif priv["ok"]:
         layer2 = "ready"
     elif state["deployed"]:
         layer2 = "armed via qa-sentinel-deep.path (shell itself unprivileged)"
@@ -1019,6 +1027,18 @@ def _unit_property(unit: str, prop: str) -> str:
     return out.strip() if rc == 0 else ""
 
 
+def _unit_world_readable(path: pathlib.Path) -> bool:
+    """True when non-root tools can read the unit file.
+
+    systemd warns about root-only unit files even though the manager itself can
+    read them, and `systemctl cat` needs the same access.
+    """
+    try:
+        return bool(path.stat().st_mode & 0o004)
+    except OSError:
+        return False
+
+
 def _layer2_state() -> dict:
     root = config.ROOT
     service = _unit_property("qa-sentinel-deep.service", "ExecStart")
@@ -1033,7 +1053,16 @@ def _layer2_state() -> dict:
     )
     rc, out, _ = run(["systemctl", "is-active", "qa-sentinel-deep.path"], timeout=10)
     active = rc == 0 and out.strip() == "active"
-    return {"installed": installed, "active": active, "deployed": installed and active}
+    readable = (
+        _unit_world_readable(DEEP_SERVICE_UNIT)
+        and _unit_world_readable(DEEP_PATH_UNIT)
+    )
+    return {
+        "installed": installed,
+        "active": active,
+        "readable": readable,
+        "deployed": installed and active,
+    }
 
 
 def _privilege_failure(stderr: str) -> bool:
@@ -1106,16 +1135,25 @@ def cmd_deploy_layer2(args) -> int:
             + ("match this checkout" if state["installed"] else f"not installed for {config.ROOT}")
         )
         print(f"  path unit : {'active' if state['active'] else 'inactive'}")
+        if state["readable"]:
+            modes = "0644"
+        elif state["installed"]:
+            modes = "root-only; run deploy-layer2 to repair"
+        else:
+            modes = "not installed"
+        print(f"  modes     : {modes}")
         print(f"  eBPF      : {'built' if ebpf else 'stale/missing'} ({ebpf_detail})")
         print(f"  pending   : {len(deep.pending_requests())}")
-        return 0 if state["deployed"] else 1
+        return 0 if state["deployed"] and state["readable"] else 1
     ok, detail = _ensure_ebpf(args.skip_ebpf)
     print(f"eBPF tracer: {'ok' if ok else 'unavailable'} ({detail})")
     state = _layer2_state()
     if state["deployed"] and not args.force:
-        print(f"layer 2 already deployed for {config.ROOT}")
-        print(f"path unit: active; pending requests: {len(deep.pending_requests())}")
-        return 0
+        if state["readable"]:
+            print(f"layer 2 already deployed for {config.ROOT}")
+            print(f"path unit: active; pending requests: {len(deep.pending_requests())}")
+            return 0
+        print("layer-2 units are active but root-only; repairing file modes...")
     print("installing layer-2 systemd path unit (privilege prompt may follow)...")
     rc, out, err = _run_layer2_installer(args.user)
     if out.strip():
@@ -1125,17 +1163,23 @@ def cmd_deploy_layer2(args) -> int:
             print(err.strip(), file=sys.stderr)
         return rc
     state = _layer2_state()
-    if not state["deployed"]:
+    if not state["deployed"] or not state["readable"]:
         if not state["installed"]:
             print(
                 "installer finished but the loaded units do not match this checkout; "
                 f"run: {config.BIN / 'qa'} deploy-layer2 --force",
                 file=sys.stderr,
             )
-        else:
+        elif not state["active"]:
             print(
                 "installer finished but the path unit is not active; "
                 "check: systemctl status qa-sentinel-deep.path",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                "installer finished but the unit files are still root-only; "
+                f"run: sudo chmod 0644 {DEEP_SERVICE_UNIT} {DEEP_PATH_UNIT}",
                 file=sys.stderr,
             )
         return 1

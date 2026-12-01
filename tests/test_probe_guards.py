@@ -412,6 +412,14 @@ class PstoreArchiveTests(unittest.TestCase):
             (evidence / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
             self.assertTrue(raise_ticket._already_staged(directory, issue, bucket="raise"))
 
+    def test_pstore_detail_digest_keeps_row_boundaries(self):
+        left = {"rows": [{"detail": "a\nb"}, {"detail": "c"}]}
+        right = {"rows": [{"detail": "a"}, {"detail": "b\nc"}]}
+        self.assertNotEqual(
+            raise_ticket._pstore_detail_digest(left),
+            raise_ticket._pstore_detail_digest(right),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

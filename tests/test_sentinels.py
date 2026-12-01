@@ -841,11 +841,28 @@ class DeploymentTests(unittest.TestCase):
             return 1, "", "unexpected command"
 
         with mock.patch.object(cli, "read_text", return_value=""), \
+             mock.patch.object(cli, "_unit_world_readable", return_value=False), \
              mock.patch.object(cli, "run", side_effect=fake_run):
             state = cli._layer2_state()
         self.assertTrue(state["installed"])
         self.assertTrue(state["active"])
+        self.assertFalse(state["readable"])
         self.assertTrue(state["deployed"])
+
+    def test_unit_world_readable_requires_the_other_read_bit(self):
+        import pathlib
+        import tempfile
+        from sentinels import cli
+
+        with tempfile.TemporaryDirectory() as tmp:
+            unit = pathlib.Path(tmp) / "qa-test.service"
+            unit.write_text("[Unit]\n", encoding="utf-8")
+            unit.chmod(0o600)
+            self.assertFalse(cli._unit_world_readable(unit))
+            unit.chmod(0o640)
+            self.assertFalse(cli._unit_world_readable(unit))
+            unit.chmod(0o644)
+            self.assertTrue(cli._unit_world_readable(unit))
 
     def test_root_unit_installers_write_world_readable_units(self):
         from sentinels import config
@@ -961,6 +978,43 @@ class DeploymentTests(unittest.TestCase):
         self.assertNotIn("Proceed?", proc.stdout)
         for path, stamp in before.items():
             self.assertEqual(path.stat().st_mtime, stamp, path)
+
+    def test_deploy_layer2_check_fails_on_root_only_units(self):
+        import contextlib
+        import io
+        from sentinels import cli
+
+        args = cli.build_parser().parse_args(["deploy-layer2", "--check"])
+        state = {"installed": True, "active": True, "readable": False,
+                 "deployed": True}
+        with mock.patch.object(cli, "_layer2_state", return_value=state), \
+             mock.patch.object(cli, "_ebpf_state", return_value=(True, "ok")), \
+             mock.patch.object(cli.deep, "pending_requests", return_value=[]), \
+             contextlib.redirect_stdout(io.StringIO()) as out:
+            rc = cli.cmd_deploy_layer2(args)
+        self.assertEqual(rc, 1)
+        self.assertIn("root-only", out.getvalue())
+
+    def test_deploy_layer2_repairs_root_only_units(self):
+        import contextlib
+        import io
+        from sentinels import cli
+
+        args = cli.build_parser().parse_args(["deploy-layer2"])
+        before = {"installed": True, "active": True, "readable": False,
+                  "deployed": True}
+        after = {"installed": True, "active": True, "readable": True,
+                 "deployed": True}
+        with mock.patch.object(cli, "_ensure_ebpf", return_value=(True, "ok")), \
+             mock.patch.object(cli, "_layer2_state", side_effect=[before, after]), \
+             mock.patch.object(cli, "_run_layer2_installer",
+                               return_value=(0, "", "")) as installer, \
+             mock.patch.object(cli.deep, "pending_requests", return_value=[]), \
+             contextlib.redirect_stdout(io.StringIO()) as out:
+            rc = cli.cmd_deploy_layer2(args)
+        self.assertEqual(rc, 0)
+        installer.assert_called_once()
+        self.assertIn("root-only", out.getvalue())
 
     def test_deploy_layer2_keeps_the_phase_alias(self):
         from sentinels import cli

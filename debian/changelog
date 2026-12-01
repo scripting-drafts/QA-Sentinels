@@ -1,3 +1,15 @@
+qa-sentinels (1.5.6) jammy; urgency=medium
+
+  * Repair active root-only systemd units on the next `deploy-layer2` run,
+    and warn in `qa status`/`qa preflight`, instead of leaving systemd's
+    world-inaccessible warning in place.
+  * Refresh a staged pstore ticket when a later export backfills the panic
+    trace, using an unambiguous digest of the finding detail rows.
+  * Document the pstore manual fallback without assuming the checkout path.
+  * Bump the legal register and rules document to 1.5.6.
+
+ -- Gerard Sala <creative.gsp@gmail.com>  Tue, 01 Dec 2026 11:15:00 +0100
+
 qa-sentinels (1.5.5) jammy; urgency=medium
 
   * Install systemd unit files with mode 0644 and repair existing root-only
