@@ -1,3 +1,10 @@
+qa-sentinels (1.5.7) jammy; urgency=medium
+
+  * Changes since the previous release:
+    - installers arrangement
+
+ -- Gerard Sala <creative.gsp@gmail.com>  Tue, 01 Dec 2026 17:51:57 +0100
+
 qa-sentinels (1.5.6) jammy; urgency=medium
 
   * Repair active root-only systemd units on the next `deploy-layer2` run,
