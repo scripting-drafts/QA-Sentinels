@@ -8,7 +8,8 @@
 #   layer 2  deep diagnostics: eBPF tracer and the systemd path unit
 #                      that consumes queued deep-trace requests
 #
-# Run without arguments for an interactive install.
+# Run without arguments for an interactive install. Prompts accept y/yes,
+# n/no, or Enter for the displayed [Y/n] or [y/N] default.
 #
 # Usage: ./install.sh [options]
 #   --layer1 / --no-layer1  add / skip layer 1 (optional)
@@ -39,7 +40,7 @@ DRY_RUN=0
 CHECK=0
 USER_ARGS=()
 
-usage() { sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; }
 
 die() { echo "$*" >&2; exit 2; }
 
@@ -161,6 +162,8 @@ done
 
 cd "$ROOT"
 [[ -x bin/qa ]] || die "not a $PROJECT_NAME checkout: $ROOT"
+# shellcheck source=scripts/ask.sh
+source "$ROOT/scripts/ask.sh"
 
 if [[ $CHECK -eq 1 ]]; then
   if audit_install; then exit 0; else exit 1; fi
@@ -171,26 +174,13 @@ if [[ $ASSUME_YES -eq 0 && ( -z "$LAYER1" || -z "$LAYER2" ) && ! -t 0 ]]; then
 fi
 
 # ---------------------------------------------------------------- questions
-ask() {
-  # ask <question> <default y|n>; true when the answer is yes
-  local question="$1" default="$2" reply
-  if [[ $ASSUME_YES -eq 1 ]]; then
-    [[ "$default" == "y" ]]
-    return
-  fi
-  local hint="y/N"
-  [[ "$default" == "y" ]] && hint="Y/n"
-  read -r -p "$question [$hint] " reply || reply=""
-  reply="${reply:-$default}"
-  [[ "$reply" =~ ^[Yy] ]]
-}
 
 echo "$PROJECT_NAME installer"
 echo "  root: $ROOT"
 echo
 
 if [[ -z "$LAYER1" ]]; then
-  if ask "Add layer 1 (collection and scheduling)?" y; then
+  if ask_yes_no "Add layer 1 (collection and scheduling)?" y; then
     LAYER1=1
   else
     LAYER1=0
@@ -198,7 +188,7 @@ if [[ -z "$LAYER1" ]]; then
 fi
 
 if [[ $LAYER1 -eq 1 && -z "$SCHEDULE" ]]; then
-  if ask "Schedule layer 1 with a systemd timer instead of user cron?" n; then
+  if ask_yes_no "Schedule layer 1 with a systemd timer instead of user cron?" n; then
     SCHEDULE=systemd
   else
     SCHEDULE=cron
@@ -206,7 +196,7 @@ if [[ $LAYER1 -eq 1 && -z "$SCHEDULE" ]]; then
 fi
 
 if [[ -z "$LAYER2" ]]; then
-  if ask "Add layer 2 (deep trace and eBPF)?" y; then
+  if ask_yes_no "Add layer 2 (deep trace and eBPF)?" y; then
     LAYER2=1
   else
     LAYER2=0
@@ -244,7 +234,7 @@ echo "  layer 2: $layer2_plan"
 echo
 
 if [[ $ASSUME_YES -eq 0 && $DRY_RUN -eq 0 ]]; then
-  ask "Proceed?" y || { echo "aborted"; exit 1; }
+  ask_yes_no "Proceed?" y || { echo "aborted"; exit 1; }
 fi
 
 run() {

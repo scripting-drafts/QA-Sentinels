@@ -885,7 +885,8 @@ class DeploymentTests(unittest.TestCase):
         self.assertIn('dirname "${BASH_SOURCE[0]}")"', text)
         self.assertNotIn('BASH_SOURCE[0]}")/..', text)
         for needle in ("--layer1", "--no-layer1", "--layer2", "--no-layer2",
-                       "--dry-run", "--check", "--yes", "ask ", "audit_install"):
+                       "--dry-run", "--check", "--yes", "ask_yes_no ",
+                       "audit_install"):
             self.assertIn(needle, text)
         self.assertTrue(os.access(script, os.X_OK))
         check = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
@@ -955,6 +956,39 @@ class DeploymentTests(unittest.TestCase):
         )
         self.assertEqual(nothing.returncode, 2)
         self.assertIn("nothing selected", nothing.stderr)
+
+    def test_yes_no_prompt_accepts_enter_and_word_answers(self):
+        import subprocess
+        from sentinels import config
+
+        helper = config.ROOT / "scripts" / "ask.sh"
+        self.assertTrue(helper.exists())
+        self.assertIn('source "$ROOT/scripts/ask.sh"',
+                      (config.ROOT / "install.sh").read_text())
+        self.assertIn('source "$ROOT/scripts/ask.sh"',
+                      (config.ROOT / "uninstall.sh").read_text())
+
+        def answer(reply, default, assume="0"):
+            code = (
+                f'ASSUME_YES={assume}; source "{helper}"; '
+                f'ask_yes_no "Proceed?" "{default}"'
+            )
+            return subprocess.run(
+                ["bash", "-c", code], input=reply, text=True,
+                capture_output=True, timeout=10,
+            )
+
+        self.assertEqual(answer("\n", "y").returncode, 0)
+        self.assertEqual(answer("\n", "n").returncode, 1)
+        self.assertEqual(answer("y\n", "n").returncode, 0)
+        self.assertEqual(answer("YES\n", "n").returncode, 0)
+        self.assertEqual(answer("N\n", "y").returncode, 1)
+        self.assertEqual(answer("no\n", "y").returncode, 1)
+        invalid = answer("maybe\ny\n", "n")
+        self.assertEqual(invalid.returncode, 0)
+        self.assertIn("Please answer y or n", invalid.stderr)
+        self.assertEqual(answer("", "y", assume="1").returncode, 0)
+        self.assertEqual(answer("", "n", assume="1").returncode, 1)
 
     def test_installer_check_reports_leftovers_without_changing_anything(self):
         import subprocess

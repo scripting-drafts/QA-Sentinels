@@ -6,6 +6,8 @@
 # tickets/, triage/ and config/identity.env, so a reinstall continues from the
 # history already collected.
 #
+# Prompts accept y/yes, n/no, or Enter for the displayed [Y/n] or [y/N] default.
+#
 # Usage: ./uninstall.sh [options]
 #   --dry-run      print what would be removed, change nothing
 #   --yes          do not prompt (data is still kept unless --purge-data)
@@ -22,7 +24,7 @@ KEEP_BUILD=0
 PURGE_DATA=0
 FAILED=0
 
-usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; }
 die() { echo "$*" >&2; exit 2; }
 
 while [[ $# -gt 0 ]]; do
@@ -39,6 +41,8 @@ done
 
 cd "$ROOT"
 [[ -f install.sh && -d sentinels ]] || die "not a $PROJECT_NAME checkout: $ROOT"
+# shellcheck source=scripts/ask.sh
+source "$ROOT/scripts/ask.sh"
 
 run() {
   printf '   $ %s\n' "$*"
@@ -120,8 +124,7 @@ if [[ $PURGE_DATA -eq 1 && $ASSUME_YES -eq 0 && $DRY_RUN -eq 0 ]]; then
   [[ "$answer" == "DELETE" ]] || die "aborted; no data was deleted"
 fi
 if [[ $ASSUME_YES -eq 0 && $DRY_RUN -eq 0 ]]; then
-  read -r -p "Proceed? [y/N] " reply || reply=""
-  [[ "$reply" =~ ^[Yy] ]] || { echo "aborted; nothing was removed"; exit 1; }
+  ask_yes_no "Proceed?" n || { echo "aborted; nothing was removed"; exit 1; }
 fi
 
 # ---------------------------------------------------------------- services
@@ -179,4 +182,3 @@ elif [[ $PURGE_DATA -eq 1 ]]; then
 else
   echo "uninstalled; gathered data kept"
 fi
-echo "next: $ROOT/install.sh"
