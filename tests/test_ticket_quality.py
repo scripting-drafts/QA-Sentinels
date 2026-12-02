@@ -436,12 +436,29 @@ class DraftQualityTests(unittest.TestCase):
         self.assertIn("fresh Firefox profile", body)
         self.assertIn("about:crashes", body)
 
-    def test_long_ticket_titles_are_not_truncated(self):
-        issue = _issue()
+    def test_long_ticket_title_is_a_bounded_summary(self):
         full_title = "kernel: " + "x" * 240
+        issue = _issue(kind="event", rows=[{
+            "ts": "2026-11-11T16:22:56Z", "message": full_title,
+            "severity": "critical",
+        }])
         issue["signature"] = issue["display"] = full_title
+        title, body = self._draft(issue)
+        self.assertLessEqual(len(title), 140, title)
+        self.assertNotIn("x" * 240, title)
+        self.assertIn("kernel", title)
+        self.assertIn(full_title, body)
+
+    def test_title_keeps_error_code_when_summary_is_shortened(self):
+        issue = _issue()
+        issue["kind"] = "event"
+        issue["vendor"] = "canonical-kernel"
+        issue["signature"] = "hidpp protocol error 0xADDR " + "y" * 200
+        issue["display"] = "hidpp protocol error 0x08 " + "y" * 200
         title, _body = self._draft(issue)
-        self.assertIn(full_title, title)
+        self.assertIn("0x08", title, title)
+        self.assertNotIn("0xADDR", title)
+        self.assertLessEqual(len(title), 140, title)
 
     def test_mozilla_event_does_not_get_browser_repro(self):
         row = {
@@ -536,7 +553,7 @@ class StagedVendorTests(unittest.TestCase):
                 result = raise_ticket.run(conn, notify_ready=False)
 
             self.assertEqual(result["viable"], 1, result)
-            new = raise_dir / "gnome-gnome-shell-sigsegv-c0d06bf6"
+            new = raise_dir / "gnome-mutter-gnome-shell-sigsegv-c0d06bf6"
             self.assertTrue(new.is_dir(), sorted(p.name for p in raise_dir.iterdir()))
             self.assertFalse(old.exists())
             manifest = json.loads((new / "evidence" / "manifest.json").read_text())

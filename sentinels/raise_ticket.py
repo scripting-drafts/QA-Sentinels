@@ -38,7 +38,7 @@ import re
 import shutil
 from pathlib import Path
 
-from . import boot, classify, config, correlate, occurrence, report, tickets, trace, util
+from . import boot, classify, config, correlate, db, occurrence, report, tickets, trace, util
 from .util import iso, sha256_text, utcnow
 
 # Failures of the environment, not of the component. A vendor cannot fix DNS,
@@ -192,9 +192,22 @@ def _identity(signature: str) -> str:
     return sha256_text(signature)[:8]
 
 
+def _ticket_stem(draft: dict, issue: dict | None) -> str:
+    """Component + error, so the directory name says what the issue is."""
+    if issue:
+        component = classify.component_for_issue(issue)
+        summary = classify.title_summary(issue)
+    else:
+        title = re.sub(r"^\[QA\]\s*", "", str(draft.get("title") or "ticket"))
+        component, _, summary = title.partition(": ")
+        if not summary:
+            component, summary = "ticket", title
+    return f"{_slug(component, 28)}-{_slug(summary, 56)}"
+
+
 def _dir_name(draft: dict, issue: dict | None) -> str:
     vendor, signature = _ticket_identity(draft, issue)
-    return f"{vendor}-{_slug(signature)}-{_identity(signature)}"
+    return f"{vendor}-{_ticket_stem(draft, issue)}-{_identity(signature)}"
 
 
 def _align_vendor_name(directory, vendor: str):
@@ -234,6 +247,130 @@ def _align_vendor_name(directory, vendor: str):
     return directory
 
 
+def _align_ticket_name(directory, draft: dict, issue: dict | None):
+    """Rename a staged directory to component + error when evidence allows.
+
+    The old name was the raw signature (often a full boot banner). The new stem
+    is the same component/error pair the ticket heading uses, so an operator can
+    identify the issue from the folder list. The signature hash is unchanged.
+    """
+    if issue is None:
+        return directory
+    desired = _dir_name(draft, issue)
+    if directory.name == desired:
+        return directory
+    candidate = directory.parent / desired
+    if candidate.exists():
+        return directory
+    old = directory.name
+    _ensure_classified_from_manifest(
+        directory, str(_read_manifest(directory).get("bucket") or ""))
+    try:
+        directory.rename(candidate)
+    except OSError:
+        return directory
+    _append_lifecycle(candidate, {
+        "ts": iso(),
+        "event": "renamed",
+        "from": old,
+        "to": candidate.name,
+        "reason": "component + error filename",
+    })
+    _sync_ticket_lifecycle(candidate)
+    return candidate
+
+
+def _refresh_staged_names(conn) -> None:
+    """One idempotent pass: precise names/headings for existing tickets."""
+    marker = "staged_names_v1"
+    if db.meta_get(conn, marker):
+        return
+    roots = [
+        config.RAISE_DIR, config.STANDBY_DIR, config.REJECT_DIR,
+        config.RAISE_DIR.parent / "raised", config.RAISE_DIR.parent / "solved",
+    ]
+    for root in roots:
+        try:
+            entries = [path for path in root.iterdir() if path.is_dir()]
+        except OSError:
+            continue
+        for directory in entries:
+            manifest = _read_manifest(directory)
+            if not manifest:
+                continue
+            if _looks_generated(directory.name):
+                issue = {
+                    "vendor": manifest.get("vendor") or "local",
+                    "signature": manifest.get("signature") or "",
+                    "display": manifest.get("display") or "",
+                    "kind": manifest.get("kind") or "event",
+                    "rows": [],
+                }
+                if issue["display"]:
+                    desired = _dir_name({"title": manifest.get("title") or ""}, issue)
+                    candidate = directory.parent / desired
+                    if candidate != directory and not candidate.exists():
+                        old = directory.name
+                        try:
+                            directory.rename(candidate)
+                        except OSError:
+                            pass
+                        else:
+                            _append_lifecycle(candidate, {
+                                "ts": iso(), "event": "renamed", "from": old,
+                                "to": candidate.name,
+                                "reason": "component + error filename",
+                            })
+                            directory = candidate
+            _refresh_heading(directory, None)
+    db.meta_set(conn, marker, iso())
+
+
+def _looks_generated(name: str) -> bool:
+    """True for the old generated ``vendor-...-<hash>`` directory shape."""
+    return bool(re.search(r"-[0-9a-f]{8}$", str(name or "")))
+
+
+def _title_from_manifest(directory) -> str:
+    manifest = _read_manifest(directory)
+    if not manifest:
+        return ""
+    issue = {
+        "vendor": manifest.get("vendor") or "local",
+        "signature": manifest.get("signature") or "",
+        "display": manifest.get("display") or manifest.get("signature") or "",
+        "kind": manifest.get("kind") or "event",
+        "rows": [],
+    }
+    return classify.ticket_title(issue) if issue["display"] else ""
+
+
+def _refresh_heading(directory, issue: dict | None) -> bool:
+    """Update only the H1 when a ticket body is otherwise up to date."""
+    path = directory / "ticket.md"
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    lines = text.splitlines()
+    if not lines or not lines[0].startswith("# "):
+        return False
+    title = _title(issue) if issue is not None else _title_from_manifest(directory)
+    if not title or lines[0].startswith(f"# {title}"):
+        return False
+    lines[0] = f"# {title}"
+    _write(path, _redact_ticket_text("\n".join(lines) + "\n"))
+    manifest_path = directory / "evidence" / "manifest.json"
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        data["title"] = title
+        _write(manifest_path,
+               json.dumps(data, indent=2, sort_keys=True, default=str) + "\n")
+    except (OSError, json.JSONDecodeError):
+        pass
+    return True
+
+
 def _display(issue: dict | None, draft: dict | None = None) -> str:
     """Human-readable label; signatures stay masked for identity only."""
     return util.redact(
@@ -242,6 +379,13 @@ def _display(issue: dict | None, draft: dict | None = None) -> str:
         or (draft or {}).get("title")
         or "ticket"
     )
+
+
+def _title(issue: dict | None, draft: dict | None = None) -> str:
+    """Component + error heading used by tickets, indexes and pop-ups."""
+    if issue:
+        return classify.ticket_title(issue)
+    return util.redact(str((draft or {}).get("title") or "ticket"))
 
 
 def _stop_ids(conn, issue: dict, rows: list[dict]) -> list[str]:
@@ -337,6 +481,8 @@ def _already_staged(directory, issue: dict, bucket: str = "raise") -> bool:
         return False
     if manifest.get("display") != _display(issue):
         return False
+    if manifest.get("title") is not None and manifest.get("title") != _title(issue):
+        return False
     if manifest.get("bucket") != bucket:
         return False
     if manifest.get("occurrences") != issue.get("count"):
@@ -368,7 +514,7 @@ def _staged_summary(directory, issue: dict, verdict: dict,
         "directory": str(directory),
         "issue_key": issue["key"],
         "vendor": issue["vendor"],
-        "signature": _display(issue),
+        "signature": _title(issue),
         "bucket": bucket,
         "files": sorted((manifest.get("evidence_files") or {}).keys()),
         "manifest_sha256": (manifest.get("evidence_files") or {}).get(
@@ -688,6 +834,7 @@ def stage(conn, draft: dict, issue: dict, verdict: dict, bundle: dict | None,
         "vendor": issue["vendor"],
         "signature": util.redact(issue["signature"]),
         "display": _display(issue),
+        "title": _title(issue),
         "kind": issue.get("kind"),
         "bucket": bucket,
         "occurrences": issue.get("count"),
@@ -717,7 +864,7 @@ def stage(conn, draft: dict, issue: dict, verdict: dict, bundle: dict | None,
         "directory": str(directory),
         "issue_key": issue["key"],
         "vendor": issue["vendor"],
-        "signature": _display(issue),
+        "signature": _title(issue),
         "bucket": bucket,
         "files": sorted(hashes),
         "manifest_sha256": hashes["evidence/manifest.json"],
@@ -1106,7 +1253,8 @@ def _write_bucket_index(root, record: str, title: str, empty: str) -> None:
             try:
                 data = json.loads(manifest.read_text(encoding="utf-8"))
                 vendor = data.get("vendor", "")
-                signature = data.get("display") or data.get("signature", "")
+                signature = (data.get("title") or data.get("display")
+                             or data.get("signature", ""))
             except (OSError, json.JSONDecodeError):
                 pass
         entries.append({
@@ -1217,6 +1365,7 @@ def run(conn, days: int | None = None, min_count: int | None = None,
     days = config.RAISE_LOOKBACK_DAYS if days is None else days
     config.RAISE_DIR.mkdir(parents=True, exist_ok=True)
     config.REJECT_DIR.mkdir(parents=True, exist_ok=True)
+    _refresh_staged_names(conn)
     issues = {i["key"]: i for i in tickets.collect_issues(conn, days)}
     drafts = [dict(r) for r in conn.execute("SELECT * FROM ticket_drafts ORDER BY vendor, ts")]
     bundle_row = conn.execute("SELECT * FROM bundles ORDER BY id DESC LIMIT 1").fetchone()
@@ -1281,6 +1430,8 @@ def run(conn, days: int | None = None, min_count: int | None = None,
         path = chosen["path"] if chosen else None
         if path is not None and not chosen.get("manual") and issue:
             path = _align_vendor_name(path, str(issue.get("vendor") or ""))
+            path = _align_ticket_name(path, draft, issue)
+            _refresh_heading(path, issue)
             chosen["path"] = path
         name = path.name if path is not None else _dir_name(draft, issue)
         group["name"] = name
@@ -1288,6 +1439,13 @@ def run(conn, days: int | None = None, min_count: int | None = None,
             group["manual"] = True
             bucket = chosen.get("actual_bucket") or chosen["bucket"]
             refreshed = False
+            if issue and _looks_generated(chosen["path"].name):
+                chosen["path"] = _align_vendor_name(
+                    chosen["path"], str(issue.get("vendor") or ""))
+                chosen["path"] = _align_ticket_name(
+                    chosen["path"], draft, issue)
+                name = chosen["path"].name
+            _refresh_heading(chosen["path"], issue)
             # A manual hold chooses the bucket, not the evidence. Refresh a
             # ticket held in raise when new occurrences arrive, so a pstore
             # panic trace is attached without clearing the operator's hold.

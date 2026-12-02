@@ -1,3 +1,23 @@
+qa-sentinels (1.6.0) jammy; urgency=medium
+
+  * Add a low-level triage queue for kernel, hardware, boot and service
+    findings, with stable per-signature cases, verdicts and a boot-error
+    dossier. Expected probe banners and self-service lifecycle lines no longer
+    become vendor tickets.
+  * Group low-level findings across boots by stable signature, so one EDAC,
+    MCE, r8169 or Xorg message is one finding instead of one per boot or IRQ.
+  * Tighten kernel critical patterns: machine-check banners, EDAC driver
+    versions, DRM "drm panic" registration, Xorg client-bug lines and the
+    r8169 "XID" chip revision are no longer treated as hardware faults.
+  * Derive ticket headings and directories from a component + error summary,
+    keep the full raw line in Description/Evidence, and rename staged tickets
+    in place when the precise name becomes available.
+  * Anchor occurrence context to the exact event record instead of substituting
+    a nearest-timestamp block; state a missing match explicitly.
+  * Fix the version drift between the Python package and the legal register.
+
+ -- Gerard Sala <creative.gsp@gmail.com>  Wed, 02 Dec 2026 12:30:00 +0100
+
 qa-sentinels (1.5.7) jammy; urgency=medium
 
   * Changes since the previous release:

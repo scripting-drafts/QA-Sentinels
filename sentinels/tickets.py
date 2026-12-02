@@ -9,7 +9,7 @@ import os
 import re
 from datetime import timedelta
 
-from . import classify, config, crash, faultcore, correlate, db, holds, occurrence, packages
+from . import classify, config, crash, faultcore, correlate, db, holds, lowlevel, occurrence, packages
 from .util import (
     human_bytes, identity_for_ticket, iso, read_text, redact, run, sha256_text, utcnow,
 )
@@ -385,9 +385,14 @@ def select_issues(issues: list[dict], max_tickets: int | None = None) -> list[di
     """Apply the draft cap after substantive issues have been prioritised."""
     cap = config.MAX_TICKETS if max_tickets is None else max_tickets
     ordered = sorted(issues, key=_draft_rank)
+    if cap <= 0:
+        return ordered
     findings = [issue for issue in ordered if issue.get("kind") == "finding"]
     others = [issue for issue in ordered if issue.get("kind") != "finding"]
-    return findings + (others if cap <= 0 else others[:cap])
+    # Findings used to be uncapped, which made a noisy boot generate ~150
+    # drafts per cycle. The low-level queue keeps every case; the draft cap
+    # controls only what is written for human review.
+    return findings[:cap] + others[:cap]
 
 
 def collect_issues(conn, days: int = 7, include_local: bool = False) -> list[dict]:
@@ -466,7 +471,10 @@ def collect_issues(conn, days: int = 7, include_local: bool = False) -> list[dic
             finding.get("subject") or "",
             finding.get("detail") or "",
         )
+        detail_sig = classify.group_signature(str(finding.get("detail") or ""))
         sig = f"{finding.get('rule')}: {finding.get('subject')}"
+        if detail_sig:
+            sig = f"{sig}: {detail_sig}"
         row = dict(finding)
         row["kind"] = "finding"
         row["message"] = (
@@ -500,6 +508,7 @@ def collect_issues(conn, days: int = 7, include_local: bool = False) -> list[dic
         for i in issues.values()
         if (i["kind"] == "finding" or include_local or i["vendor"] != "local")
         and classify.ticketworthy(i["signature"], i["kind"], i["severity"], i["count"])
+        and lowlevel.ticketable(i)
     ]
     # silent stops correlated with a recurring component signature: the one path
     # where a ticket has no single log line to point at, only a convergence.
@@ -630,8 +639,7 @@ def _draft(issue: dict, bundle: dict | None, identity: dict, consent: bool,
     component = classify.component_for_issue(issue)
     topo = faultcore.topology()
     software = _software_versions(issue)
-    shown = issue.get("display") or issue["signature"]
-    title = f"[QA] {component}: {shown}"
+    title = classify.ticket_title(issue)
     version_tag = _version_tag(issue, software)
     if version_tag:
         title = f"{title} {version_tag}"

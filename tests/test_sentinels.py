@@ -2869,9 +2869,10 @@ class RaiseGateTests(unittest.TestCase):
             self.assertEqual(result["viable"], 1, result)
             self.assertEqual(len(result["merged_existing"]), 1, result)
             self.assertFalse(event_dir.exists())
-            self.assertTrue(corr_dir.exists())
-            self.assertFalse((raised / "nvidia-event-old").exists())
-            parked = list(corr_dir.rglob("OLD.txt"))
+            self.assertFalse(corr_dir.exists())
+            directories = [p for p in raised.iterdir() if p.is_dir()]
+            self.assertEqual(len(directories), 1, directories)
+            parked = list(directories[0].rglob("OLD.txt"))
             self.assertEqual(len(parked), 1, parked)
 
     def test_vendor_reclassification_keeps_one_ticket(self):
@@ -2958,7 +2959,10 @@ class RaiseGateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             draft = root / "draft.md"
-            draft.write_text("# draft\n", encoding="utf-8")
+            draft.write_text(
+                "# [QA] Proprietary GPU driver: NVRM: Xid (PCI:0000:01:00): 79\n",
+                encoding="utf-8",
+            )
             conn.execute(
                 "INSERT INTO ticket_drafts(ts,vendor,path,title,issue_key)"
                 " VALUES(datetime('now'),'nvidia',?,?,'k1')",

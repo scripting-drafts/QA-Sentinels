@@ -14,7 +14,7 @@ from .util import iso, parse_iso, run, sha256_text, utcnow
 
 
 # Bump when a noise pattern changes what an already stored event means.
-RECLASSIFY_VERSION = "2026-11-30-systemd-debug-v5"
+RECLASSIFY_VERSION = "2026-12-02-lowlevel-triage-v1"
 
 
 def _manager_debug(priority: int | None, entry: dict) -> bool:

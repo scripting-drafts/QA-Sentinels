@@ -15,7 +15,7 @@ from datetime import datetime
 
 from . import (
     boot, compat, config, correlate, crosscheck, db, deep, detect, evidence, faultcore,
-    hardware, holds, ingest, inventory, legal, logs, lsm, network, notify,
+    hardware, holds, ingest, inventory, legal, logs, lsm, lowlevel, network, notify,
     platform as platform_mod, platform_cycle, policy, posture, query, raise_ticket,
     report, sampler, security, shutdown, tickets, trace, triage,
 )
@@ -432,7 +432,54 @@ def cmd_deep(args) -> int:
 
 
 def cmd_triage(args) -> int:
+    kind = getattr(args, "kind", "faultcore")
     with db.session() as conn:
+        if kind != "faultcore":
+            if args.set_status:
+                if args.case is None:
+                    print("--set-status requires --case N", file=sys.stderr)
+                    return 2
+                row = lowlevel.set_status(conn, args.case, args.set_status, args.note)
+                if not row:
+                    print(f"case {args.case} not found", file=sys.stderr)
+                    return 1
+                print(f"case {row['id']}: {row['status']}")
+                return 0
+            if getattr(args, "set_verdict", None):
+                if args.case is None:
+                    print("--set-verdict requires --case N", file=sys.stderr)
+                    return 2
+                row = lowlevel.set_verdict(conn, args.case, args.set_verdict)
+                if not row:
+                    print(f"case {args.case} not found", file=sys.stderr)
+                    return 1
+                print(f"case {row['id']}: {row['verdict']}")
+                return 0
+            if args.case is not None:
+                row = conn.execute(
+                    "SELECT * FROM lowlevel_cases WHERE id=?", (args.case,)
+                ).fetchone()
+                if not row:
+                    print(f"case {args.case} not found", file=sys.stderr)
+                    return 1
+                print((row["path"] and read_text(row["path"]))
+                      or "(case file missing)")
+                return 0
+            if not args.list:
+                print(json.dumps(lowlevel.refresh(conn), indent=2))
+            selected_kind = "boot" if kind == "boots" else "finding"
+            summary = lowlevel.summary(conn, kind=selected_kind)
+            print(json.dumps(summary, indent=2))
+            for row in lowlevel.cases(conn, kind=selected_kind,
+                                      status=args.only, limit=args.limit):
+                print(
+                    f"[{row['id']:>3}] {row['verdict']:<14} {row['status']:<13} "
+                    f"{row['rule']:<24} {row['last_ts']}  "
+                    f"{row['signature'][:80]}"
+                )
+            print(f"dossier: {config.BOOT_TRIAGE_DIR if kind == 'boots' else config.LOWLEVEL_DIR}"
+                  f"/index.md")
+            return 0
         if args.set_status:
             if args.case is None:
                 print("--set-status requires --case N", file=sys.stderr)
@@ -732,6 +779,7 @@ def cmd_status(args) -> int:
         with db.session() as conn:
             _platform_status(conn)
         return 0
+    db.init()
     with db.read_session() as conn:
         def scalar(sql, args=()):
             return conn.execute(sql, args).fetchone()[0]
@@ -795,6 +843,9 @@ def cmd_status(args) -> int:
         print(f"  ticket drafts : {drafts} (never auto-submitted)")
         tri = triage.summary(conn)
         print(f"  fault triage  : {tri['total']} cases {tri['by_status']} -> {config.TRIAGE_DIR}")
+        low = lowlevel.summary(conn)
+        print(f"  low-level     : {low['total']} cases {low['by_verdict']} -> {config.LOWLEVEL_DIR}")
+        print(f"  boot triage   : {config.BOOT_TRIAGE_DIR / 'index.md'}")
         fcounts = conn.execute(
             "SELECT severity, COUNT(*) n FROM findings WHERE status='open' GROUP BY severity"
         ).fetchall()
@@ -1809,12 +1860,17 @@ def build_parser() -> argparse.ArgumentParser:
                    help="rotate var/cron.log now if it reached the size cap")
     s.set_defaults(func=cmd_logs)
 
-    s = sub.add_parser("triage", help="fault-core side queue: refresh/list/update cases")
+    s = sub.add_parser("triage", help="side queues: fault-core, low-level findings and boots")
+    s.add_argument("--kind", choices=("faultcore", "lowlevel", "boots"),
+                   default="faultcore", help="queue to inspect")
     s.add_argument("--list", action="store_true", help="list without refreshing from sources")
     s.add_argument("--case", type=int, help="show one case file")
-    s.add_argument("--set-status", choices=triage.STATUSES, help="update a case status")
+    s.add_argument("--set-status", choices=lowlevel.STATUSES,
+                   help="update a case status")
+    s.add_argument("--set-verdict", choices=lowlevel.VERDICTS,
+                   help="update a low-level case verdict")
     s.add_argument("--note", help="note to store with the status change")
-    s.add_argument("--only", choices=triage.STATUSES, help="filter the listing")
+    s.add_argument("--only", choices=lowlevel.STATUSES, help="filter the listing")
     s.add_argument("--limit", type=int, default=50)
     s.set_defaults(func=cmd_triage)
 

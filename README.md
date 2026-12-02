@@ -168,7 +168,7 @@ The register is a local inventory and attestation aid, not legal advice. See
 ## Investigate a crash or unexpected shutdown
 
 1. **Review boot history.** `./bin/qa boots --limit 20` classifies recorded boots. An unclean or silent stop is a lead to investigate, not a definitive root-cause diagnosis.
-2. **Review findings.** `./bin/qa findings` lists detected events; `./bin/qa triage` shows the fault-core investigation queue.
+2. **Review findings.** `./bin/qa findings` lists detected events; `./bin/qa triage --kind lowlevel` shows the kernel/hardware/service queue and `--kind boots` shows unclean boots. `./bin/qa triage` remains the fault-core queue.
 3. **Correlate prior events.** `./bin/qa correlate --days 30` looks for component signatures preceding unexpected stops, including recurrence across boots.
 4. **Follow a signature.** `./bin/qa trace '<message-or-fingerprint>'` brings together related information from different layers.
 5. **Create and validate evidence.** `./bin/qa evidence --reason "unexpected shutdown" --hours 24` produces an evidence bundle. Use `./bin/qa verify PATH_TO_BUNDLE` to check a bundle's manifest and hashes.

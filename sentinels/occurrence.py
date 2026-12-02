@@ -544,6 +544,11 @@ def _issue_boots(issue: dict) -> tuple[set[str], list[datetime]]:
     return boots, times
 
 
+def _clean_detail(value: str) -> str:
+    text = re.sub(r"\s*\(\d+ occurrence\(s\)[^)]*\)\s*$", "", str(value or ""))
+    return text.strip()
+
+
 def _signature_matches(issue: dict, message: str) -> bool:
     text = str(message or "").strip()
     if not text:
@@ -554,11 +559,65 @@ def _signature_matches(issue: dict, message: str) -> bool:
         return True
     if display and display.lower() in text.lower():
         return True
+    group = classify.group_signature(text)
+    for row in issue.get("rows") or []:
+        detail = _clean_detail(row.get("detail") or row.get("message") or "")
+        if not detail:
+            continue
+        if detail == text or detail.lower() in text.lower():
+            return True
+        if classify.group_signature(detail) == group:
+            return True
     # ata7.N in the cluster key is ata7.00 in the journal.
     prefix = signature.split(":")[0]
     if prefix.endswith(".N"):
         prefix = prefix[:-2] + "."
     return bool(prefix) and text.lower().startswith(prefix.lower())
+
+
+def _db_detail_rows(conn, issue: dict) -> list[dict]:
+    """Exact event rows for an issue detail, before falling back to bundles.
+
+    A 5000-row evidence bundle can start after a boot-time message. The live
+    database still has the row, so query the indexed timestamp window around
+    the observation and match the message there. A full-table LIKE scan on a
+    multi-gigabyte event store is not acceptable inside ticket generation.
+    """
+    if conn is None:
+        return []
+    for row in reversed(issue.get("rows") or []):
+        text = _clean_detail(row.get("detail") or row.get("message") or "")
+        if not text:
+            continue
+        stamp = row.get("ts") or row.get("last_ts") or issue.get("last")
+        try:
+            anchor = parse_iso(str(stamp or ""))
+        except Exception:  # noqa: BLE001 - fall back to a direct message match
+            anchor = None
+        selected = []
+        try:
+            if anchor is not None:
+                start = (anchor - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                end = (anchor + timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                selected = conn.execute(
+                    "SELECT * FROM events WHERE ts>=? AND ts<=? ORDER BY ts LIMIT 5000",
+                    (start, end),
+                ).fetchall()
+            if not selected:
+                selected = conn.execute(
+                    "SELECT * FROM events WHERE message=? ORDER BY ts LIMIT 100",
+                    (text,),
+                ).fetchall()
+        except Exception:  # noqa: BLE001 - context must never break a ticket
+            continue
+        matched = [
+            item for item in selected
+            if str(item["message"] or "") == text
+            or str(item["message"] or "").startswith(text[:80])
+        ]
+        if matched:
+            return [dict(item) for item in matched]
+    return []
 
 
 def _correlation_windows(conn, issue: dict) -> list[dict]:
@@ -617,20 +676,23 @@ def _db_event_rows(conn, issue: dict) -> list[dict]:
             rows.append(item)
     if rows:
         return rows
-    boots, times = _issue_boots(issue)
-    if boots:
-        placeholders = ",".join("?" for _ in boots)
+    _boots, times = _issue_boots(issue)
+    for when in times[:6]:
+        start = when - timedelta(minutes=10)
+        end = when + timedelta(minutes=10)
         try:
             selected = conn.execute(
-                f"SELECT * FROM events WHERE boot_id IN ({placeholders}) ORDER BY ts",
-                tuple(boots),
+                "SELECT * FROM events WHERE ts>=? AND ts<=? ORDER BY ts LIMIT 5000",
+                (start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                 end.strftime("%Y-%m-%dT%H:%M:%SZ")),
             ).fetchall()
+        except Exception:  # noqa: BLE001
+            selected = []
+        if selected:
             return [
                 dict(item) for item in selected
                 if classify.classify(item["message"] or "") != "noise"
             ]
-        except Exception:  # noqa: BLE001
-            return []
     for when in times:
         start = when.replace(microsecond=0)
         try:
@@ -652,7 +714,6 @@ def _db_event_rows(conn, issue: dict) -> list[dict]:
 
 def _event_anchors(rows: list[dict], issue: dict) -> list[int]:
     wanted = {item.get("fingerprint") for item in issue.get("rows") or []}
-    boots, times = _issue_boots(issue)
     direct: list[int] = []
     for index, row in enumerate(rows):
         if row.get("fingerprint") in wanted:
@@ -663,28 +724,9 @@ def _event_anchors(rows: list[dict], issue: dict) -> list[int]:
     for index, row in enumerate(rows):
         if _signature_matches(issue, str(row.get("message") or "")):
             matched.append(index)
-    if matched:
-        return matched
-    anchors: list[int] = []
-    for when in times:
-        best = None
-        best_delta = None
-        for index, row in enumerate(rows):
-            if boots and row.get("boot_id") not in boots:
-                continue
-            try:
-                event = parse_iso(str(row.get("ts") or ""))
-            except Exception:  # noqa: BLE001
-                continue
-            delta = abs((event - when).total_seconds())
-            if delta > 3600:
-                continue
-            if best_delta is None or delta < best_delta:
-                best = index
-                best_delta = delta
-        if best is not None:
-            anchors.append(best)
-    return anchors
+    # Never substitute the nearest timestamp. A missing anchor is reported as
+    # missing; a same-second systemd-debug block is not the event.
+    return matched
 
 
 def _event_context(issue: dict, bundle_dir: Path | None, conn) -> list[str]:
@@ -697,6 +739,11 @@ def _event_context(issue: dict, bundle_dir: Path | None, conn) -> list[str]:
     if issue.get("kind") == "correlation" and conn is not None:
         rows = _db_event_rows(conn, issue)
         anchors = _event_anchors(rows, issue) if rows else []
+    if not anchors and conn is not None:
+        detail_rows = _db_detail_rows(conn, issue)
+        if detail_rows:
+            rows = detail_rows
+            anchors = _event_anchors(rows, issue)
     if not anchors:
         rows = _structured_rows(bundle_dir, "events.json")
         from_bundle = bool(rows)
@@ -707,8 +754,17 @@ def _event_context(issue: dict, bundle_dir: Path | None, conn) -> list[str]:
             rows = database_rows
             from_bundle = False
             anchors = _event_anchors(rows, issue)
-    if not rows or not anchors:
+    if not rows:
         return []
+    if not anchors:
+        return [
+            "#### Journal / event chain",
+            f"No matching event record for `{issue.get('signature') or 'the ticket'}` "
+            "in the attached bundle or live database.",
+            "The event may be older than the bundle window; the ticket keeps the "
+            "finding row and does not substitute a similar record.",
+            "",
+        ]
     rows.sort(key=lambda item: (str(item.get("ts") or ""), int(item.get("id") or 0)))
     # Recompute after sorting so the anchors point at the sorted records.
     anchors = _event_anchors(rows, issue)

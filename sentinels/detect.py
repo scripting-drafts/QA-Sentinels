@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from datetime import timedelta
 
-from . import boot, classify, compat, config, deep, faultcore, db, holds, triage
+from . import boot, classify, compat, config, deep, faultcore, db, holds, lowlevel, triage
 from .util import iso, parse_iso, sha256_text, utcnow
 
 # journal rules, highest severity first
@@ -69,7 +69,8 @@ SELF_NOISE = re.compile(
 GROUPED_EVENT_RULES = {
     "systemd.service_start", "systemd.unmount", "systemd.unit_stop",
     "systemd.shutdown", "kernel.nohz", "kernel.kho", "kernel.bluetooth",
-    "gpu.drm.timeout",
+    "gpu.drm.timeout", "kernel.hardware", "kernel.oops", "gpu.xid",
+    "nvrm.error", "journal.critical", "memory.oom",
 }
 
 # Persistent conditions should produce one finding, not one per journal line.
@@ -91,26 +92,45 @@ def _case_id(conn, subject: str, signature: str | None = None) -> int | None:
 
 
 def _upsert(conn, finding: dict) -> dict | None:
-    now = iso()
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(findings)")}
+    has_boots = "boots" in cols
+    has_phase = "phase" in cols
     existing = conn.execute(
         "SELECT * FROM findings WHERE fingerprint=?", (finding["fingerprint"],)
     ).fetchone()
     if existing:
         status = "open" if existing["status"] == "resolved" else existing["status"]
+        fields = ["last_ts=?", "count=count+1", "detail=?",
+                  "case_id=COALESCE(?, case_id)"]
+        args: list = [finding["last_ts"], finding["detail"], finding.get("case_id")]
+        if has_boots:
+            fields.append("boots=MAX(boots,?)")
+            args.append(int(finding.get("boots") or 0))
+        if has_phase:
+            fields.append("phase=COALESCE(NULLIF(phase,''),?)")
+            args.append(finding.get("phase"))
+        fields.append("status=?")
+        args.extend([status, existing["id"]])
         conn.execute(
-            "UPDATE findings SET last_ts=?, count=count+1, detail=?, case_id=COALESCE(?, case_id),"
-            " status=? WHERE id=?",
-            (finding["last_ts"], finding["detail"], finding.get("case_id"),
-             status, existing["id"]),
+            "UPDATE findings SET " + ", ".join(fields) + " WHERE id=?", args
         )
         return None
+    names = ["fingerprint", "ts", "last_ts", "rule", "severity", "subject",
+             "detail", "count"]
+    values: list = [finding["fingerprint"], finding["ts"], finding["last_ts"],
+                    finding["rule"], finding["severity"], finding["subject"],
+                    finding["detail"], 1]
+    if has_boots:
+        names.append("boots")
+        values.append(int(finding.get("boots") or 0))
+    if has_phase:
+        names.append("phase")
+        values.append(finding.get("phase"))
+    names += ["status", "case_id"]
+    values += ["open", finding.get("case_id")]
+    placeholders = ",".join("?" for _ in names)
     cur = conn.execute(
-        "INSERT INTO findings(fingerprint,ts,last_ts,rule,severity,subject,detail,count,"
-        "status,case_id) VALUES(?,?,?,?,?,?,?,1,'open',?)",
-        (
-            finding["fingerprint"], finding["ts"], finding["last_ts"], finding["rule"],
-            finding["severity"], finding["subject"], finding["detail"], finding.get("case_id"),
-        ),
+        f"INSERT INTO findings({','.join(names)}) VALUES({placeholders})", values
     )
     created = dict(finding)
     created["id"] = cur.lastrowid
@@ -190,6 +210,25 @@ def _crash_findings(conn, since: str) -> list[dict]:
 def _event_findings(conn, since: str) -> list[dict]:
     out = []
     grouped: dict[tuple[str, str], dict] = {}
+    boot_starts: dict[str, str] = {}
+    try:
+        boot_starts = {
+            str(row["boot_id"]): str(row["start_ts"] or "")
+            for row in conn.execute("SELECT boot_id, start_ts FROM boots")
+        }
+    except Exception:  # noqa: BLE001 - an older database has no start_ts yet
+        boot_starts = {}
+
+    def phase_for(row) -> str:
+        start = boot_starts.get(str(row["boot_id"] or ""))
+        if not start or not row["ts"]:
+            return "runtime"
+        try:
+            settled = parse_iso(start) + timedelta(seconds=config.CORRELATE_SETTLE_S)
+            return "boot" if parse_iso(row["ts"]) <= settled else "runtime"
+        except (TypeError, ValueError):
+            return "runtime"
+
     for row in conn.execute(
         "SELECT * FROM events WHERE ts>=? AND severity IN"
         " ('critical','error','warning') ORDER BY ts DESC LIMIT 5000",
@@ -222,8 +261,9 @@ def _event_findings(conn, since: str) -> list[dict]:
             subject = "nvidia-drm"
         else:
             subject = unit or "kernel"
+        phase = phase_for(row)
         if rule in GROUPED_EVENT_RULES:
-            signature = GROUP_SIGNATURES.get(rule) or classify.signature(msg, 200)
+            signature = GROUP_SIGNATURES.get(rule) or classify.group_signature(msg)
             key = (rule, signature)
             item = grouped.get(key)
             if item is None:
@@ -236,6 +276,8 @@ def _event_findings(conn, since: str) -> list[dict]:
                     "subject": subject,
                     "detail": msg,
                     "count": int(row["count"] or 1),
+                    "boots": {str(row["boot_id"])} if row["boot_id"] else set(),
+                    "phases": {phase},
                     "case_id": _case_id(conn, unit, msg),
                 }
             else:
@@ -246,6 +288,9 @@ def _event_findings(conn, since: str) -> list[dict]:
                 item["count"] += int(row["count"] or 1)
                 item["detail"] = msg
                 item["subject"] = unit or item["subject"]
+                item["phases"].add(phase)
+                if row["boot_id"]:
+                    item["boots"].add(str(row["boot_id"]))
             continue
         out.append(
             {
@@ -256,12 +301,24 @@ def _event_findings(conn, since: str) -> list[dict]:
                 "severity": severity,
                 "subject": subject,
                 "detail": msg,
+                "boots": 1,
+                "phase": phase,
                 "case_id": _case_id(conn, unit, msg),
             }
         )
     for item in grouped.values():
+        boots = len({boot for boot in item["boots"] if boot})
+        phases = item.pop("phases")
+        item.pop("boots")
+        item["boots"] = boots
+        item["phase"] = (
+            "boot" if phases == {"boot"}
+            else "mixed" if "boot" in phases
+            else "runtime"
+        )
         item["detail"] = (
-            f"{item['detail']} ({item['count']} occurrence(s) in window)"
+            f"{item['detail']} ({item['count']} occurrence(s) across "
+            f"{boots or 1} boot(s))"
         )
         item.pop("count", None)
         out.append(item)
@@ -367,6 +424,70 @@ def resolve_reclassified_findings(conn) -> int:
     return resolved
 
 
+def merge_duplicate_findings(conn) -> int:
+    """Collapse old per-boot/per-sample rows into one stable low-level case.
+
+    Rules such as kernel.hardware and gpu.xid used to fingerprint every event
+    row. Six boot messages could therefore become dozens of findings. Keep the
+    earliest row, sum the observations, and resolve the duplicates with a
+    pointer instead of deleting their history.
+    """
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(findings)")}
+    boots_expr = "boots" if "boots" in cols else "0 AS boots"
+    rows = [dict(row) for row in conn.execute(
+        f"SELECT id,rule,severity,detail,count,ts,last_ts,{boots_expr},status"
+        " FROM findings WHERE status IN ('open','investigating')"
+        " AND rule NOT LIKE 'security.%' AND rule NOT LIKE 'crash.%'"
+        " AND rule NOT LIKE 'boot.%' AND rule NOT LIKE 'faultcore.%'"
+        " ORDER BY id"
+    )]
+    groups: dict[tuple[str, str], list[dict]] = {}
+    for row in rows:
+        if not lowlevel.in_scope(str(row["rule"] or "")):
+            continue
+        key = (str(row["rule"]), classify.group_signature(str(row["detail"] or "")))
+        groups.setdefault(key, []).append(row)
+    merged = 0
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        keep = members[0]
+        count = sum(int(item["count"] or 1) for item in members)
+        boots = max([int(item["boots"] or 0) for item in members] + [0])
+        last = max(str(item["last_ts"] or item["ts"] or "") for item in members)
+        detail = str(max(members, key=lambda item: str(item["last_ts"] or item["ts"] or ""))["detail"] or "")
+        superseded = [item["id"] for item in members[1:]]
+        if "boots" in cols:
+            conn.execute(
+                "UPDATE findings SET count=?,last_ts=?,boots=?,detail=? WHERE id=?",
+                (count, last, boots, detail, keep["id"]),
+            )
+        else:
+            conn.execute(
+                "UPDATE findings SET count=?,last_ts=?,detail=? WHERE id=?",
+                (count, last, detail, keep["id"]),
+            )
+        for item in members[1:]:
+            if "superseded_by" in cols:
+                conn.execute(
+                    "UPDATE findings SET status='resolved',superseded_by=?,"
+                    " detail=detail||? WHERE id=?",
+                    (keep["id"], f" [merged into finding {keep['id']}]", item["id"]),
+                )
+            else:
+                conn.execute(
+                    "UPDATE findings SET status='resolved',"
+                    " detail=detail||? WHERE id=?",
+                    (f" [merged into finding {keep['id']}]", item["id"]),
+                )
+            merged += 1
+        db.meta_set(
+            conn, f"merged_finding_{keep['id']}",
+            f"{','.join(str(value) for value in superseded)}",
+        )
+    return merged
+
+
 def scan(conn, hours: int = 24) -> list[dict]:
     """Run layer-1 rules; return only newly created findings."""
     last = db.meta_get(conn, "last_finding_scan")
@@ -400,6 +521,13 @@ def scan(conn, hours: int = 24) -> list[dict]:
     resolve_sysv_findings(conn)
     resolve_reclassified_findings(conn)
     faultcore.resolve_disabled(conn)
+    if not db.meta_get(conn, "finding_merge_v1"):
+        merge_duplicate_findings(conn)
+        db.meta_set(conn, "finding_merge_v1", iso(now))
+    try:
+        lowlevel.refresh(conn)
+    except Exception as exc:  # noqa: BLE001 - triage must not stop the cycle
+        db.record_run(conn, "cycle/lowlevel", False, str(exc)[:300])
     db.meta_set(conn, "last_finding_scan", iso(now))
     if backfill:
         db.meta_set(conn, backfill_key, iso(now))

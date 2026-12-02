@@ -273,6 +273,27 @@ CREATE TABLE IF NOT EXISTS findings (
     evidence_path TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_findings_ts ON findings(ts);
+CREATE TABLE IF NOT EXISTS lowlevel_cases (
+    id INTEGER PRIMARY KEY,
+    case_key TEXT NOT NULL UNIQUE,
+    created TEXT,
+    updated TEXT,
+    kind TEXT NOT NULL DEFAULT 'finding',
+    rule TEXT,
+    severity TEXT,
+    verdict TEXT NOT NULL DEFAULT 'needs-evidence',
+    status TEXT NOT NULL DEFAULT 'open',
+    signature TEXT NOT NULL,
+    detail TEXT,
+    occurrences INTEGER NOT NULL DEFAULT 1,
+    boots INTEGER NOT NULL DEFAULT 0,
+    phase TEXT,
+    first_ts TEXT,
+    last_ts TEXT,
+    path TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_lowlevel_state
+    ON lowlevel_cases(status, verdict, last_ts);
 CREATE TABLE IF NOT EXISTS cycle_findings (
     id INTEGER PRIMARY KEY,
     ts TEXT NOT NULL,
@@ -417,6 +438,14 @@ def init() -> None:
         crcols = {r["name"] for r in conn.execute("PRAGMA table_info(crashes)")}
         if crcols and "component" not in crcols:
             conn.execute("ALTER TABLE crashes ADD COLUMN component TEXT")
+        fcols = {r["name"] for r in conn.execute("PRAGMA table_info(findings)")}
+        for column, ddl in (
+            ("phase", "TEXT"),
+            ("boots", "INTEGER NOT NULL DEFAULT 0"),
+            ("superseded_by", "INTEGER"),
+        ):
+            if fcols and column not in fcols:
+                conn.execute(f"ALTER TABLE findings ADD COLUMN {column} {ddl}")
         ncols = {r["name"] for r in conn.execute("PRAGMA table_info(notifications)")}
         for column, ddl in (
             ("path", "TEXT"),

@@ -20,12 +20,14 @@ from __future__ import annotations
 import re
 
 from . import crash
+from .util import redact
 
 CRITICAL_PATTERNS = [
-    r"\bpanic\b", r"\bkernel panic\b", r"\boops\b", r"\bBUG:", r"\bWARNING: CPU:",
-    r"general protection fault", r"\bMCE\b", r"machine check", r"hardware error",
-    r"\bEDAC\b", r"\bRAS\b[^\n]*\b(?:error|corrected|uncorrected|overflow)\b",
-    r"mce: ", r"\bXid\b",
+    r"\bkernel panic\b", r"\boops\b", r"\bBUG:", r"\bWARNING: CPU:",
+    r"general protection fault", r"\bMCE:\s*\[(?:Hardware Error|Hardware error)\]",
+    r"\bmce:\s*\[", r"machine check", r"hardware error",
+    r"\bEDAC\b(?!\s+MC:\s*Ver\b)", r"\bRAS\b[^\n]*\b(?:error|corrected|uncorrected|overflow)\b",
+    r"\bXid\b",
     r"NVRM: .*(?:Xid|error|fatal|assert|GPU has fallen|video memory|out of memory)",
     r"watchdog: BUG",
     r"soft lockup", r"hard lockup", r"hung task", r"out of memory", r"oom-kill",
@@ -90,8 +92,21 @@ NOISE_PATTERNS = [
     r"UnloadModule",
     r"Deleting GPU-0",
     r"Server terminated successfully",
-    r"\(EE\) event\d+ - .*client bug: event processing lagging",
+    r"\(EE\) .*client bug:",
     r"NVRM: loading NVIDIA",
+    # Boot banners and unit lifecycle lines that are not faults. These are
+    # checked before CRITICAL_PATTERNS so "MCE"/"EDAC" in a banner cannot
+    # become a machine-check report.
+    r"^MCE: In-kernel MCE decoding enabled\.?$",
+    r"^EDAC MC: Ver:\s*\S+",
+    r"^(?:Starting|Finished|Stopped) ras-mc-ctl\.service\b",
+    r"^simple-framebuffer\b.*\[drm\].*\bRegistered\b.*\bplanes with drm panic\b",
+    r"^Errors from xkbcomp are not fatal\b",
+    r"qa-pstore-export\.service|qa-shutdown-capture\.service",
+    r"^faultlab-crashd\.service: (?:Collecting\.|Failed to load configuration\b)",
+    # The r8169 driver prints its own chip revision as "XID"; it is not an
+    # NVIDIA Xid and must not be routed to the GPU vendor.
+    r"^r8169\b.*\bXID\s+\d+\b",
 ] + SYSTEMD_INTERNAL_NOISE
 
 # rasdaemon reports tracepoint management as "<subsys>:<event> event enabled"
@@ -120,6 +135,29 @@ BENIGN_FOR_TICKET = [
     r"NVRM: loading NVIDIA",
     r"Failed to take device /dev/dri/card0",
     r"Could not create transient scope for PID",
+    # Desktop/system-bus chatter and boot banners that are not component bugs.
+    r"\[system\] (?:Activation via systemd failed|Rejected send message)",
+    r"Could not release device .*/dev/input",
+    r"Error looking up permission",
+    r"Failed to get percentage from UPower",
+    r"libbpf: prog .* failed to attach to cgroup",
+    r"Failed to open '/etc/machine-id'",
+    r"Disabling \(error\) showing of status",
+    r"module verification failed: signature",
+    r"ERROR! Running on an unsupported system",
+    r"Kernel command line:|^Command line: BOOT_IMAGE",
+    r"crashkernel reserved:|pstore: Using crash dump compression",
+    r"kdump-tools\.service: Kernel crash dump capture service",
+    r"asus_wmi: failed to register LPS0",
+    r"app-gnome-.*(?:failed to start|failed \(.*\))",
+    r"^(?:Starting|Finished|Stopped) .*\.service\b",
+    r'apparmor="DENIED".*dbus_method_call',
+    r"Error setting property 'ConnectionStatus'",
+    r"Error: GDBus\.Error:.*AccessDenied",
+    r"^gdm\.service(?:\s+failed|: Failed with result)",
+    r"^Gdm: Failed to list cached users", r"^Gdm: GLib:",
+    r"Source ID \d+ was not found", r"^ubuntu-insights",
+    r"^wireplumber\b|spa\.bluez5\b",
 ]
 
 # Per-init and per-resume probe notices. They repeat on every boot and every
@@ -137,6 +175,22 @@ BOOT_PROBE_NOISE = [
     r"friendly-recovery\.service",
     r"(?:systemd-journald.*)?File .*journal.*corrupted or uncleanly shut down",
     r"kauditd_printk_skb: \d+ callbacks suppressed",
+    r"^MCE: In-kernel MCE decoding enabled\.?$",
+    r"^EDAC MC: Ver:\s*\S+",
+    r"^(?:Starting|Finished|Stopped) ras-mc-ctl\.service\b",
+    r"^ras-mc-ctl: Error: No dimm labels\b",
+    r"^simple-framebuffer\b.*\[drm\].*\bplanes with drm panic\b",
+    r"^Errors from xkbcomp are not fatal\b",
+    r"qa-pstore-export\.service|qa-shutdown-capture\.service",
+    r"^faultlab-crashd\.service: (?:Collecting\.|Failed to load configuration\b)",
+    r"^r8169\b.*\bXID\s+\d+\b",
+    r"Failed to grab accelerator for keybinding settings",
+    r"Couldn't connect to accessibility bus",
+    r"prime-offload",
+    r"xf86EnableIO: failed to enable I/O ports",
+    r"\(EE\) open /dev/fb0: Permission denied",
+    r"\(EE\) \[drm\] Failed to open DRM device",
+    r"systemd-logind: failed to take device /dev/dri",
 ]
 
 # Probe-capability findings describe the collector, not the component. They
@@ -207,7 +261,7 @@ VENDOR_RULES = [
         r"firefox|webrender|\bgecko\b|libxul|tab crash|content process|"
         r"\bgfx::|\bmozilla::(?:gfx|layers|dom|wr|WebRender)",
         re.IGNORECASE)),
-    ("nvidia", re.compile(r"nvidia|nvrm|\bXid\b|nouveau|gpu has fallen", re.IGNORECASE)),
+    ("nvidia", re.compile(r"nvidia|nvrm|nouveau|gpu has fallen", re.IGNORECASE)),
     ("canonical-kernel", re.compile(
         r"kernel|oops|panic|BUG:|mce|machine check|edac|nvme|ata[0-9]|ext4|xfs|"
         r"i915|amdgpu|soft lockup|hung task|oom", re.IGNORECASE)),
@@ -670,6 +724,18 @@ def vendor_for_finding(rule: str, subject: str = "", detail: str = "") -> str:
         return "local"
     if rule.startswith("hardware."):
         return "hardware"
+    if rule in ("journal.critical", "kernel.hardware", "kernel.oops", "gpu.xid"):
+        if re.search(r"(?i)\bnvrm\b|nvidia|nv_drm", detail or ""):
+            return "nvidia"
+        # Storage, memory and kernel-internal failures in a journal.critical
+        # row still belong to the kernel/Ubuntu tracker, not the local queue.
+        if re.search(
+            r"(?i)\bext4\b|\bxfs\b|\bjbd2\b|\bnvme\d*\b|\bata\d|\bi/o error\b|"
+            r"buffer i/o|journal.*corrupt|\bedac\b|\bmce\b|\boops\b|"
+            r"general protection fault|soft lockup|hard lockup|hung task",
+            detail or "",
+        ):
+            return "canonical-kernel"
     return "local"
 
 
@@ -696,3 +762,183 @@ def signature(text: str, limit: int = 160) -> str:
         value = rx.sub(repl, value)
     value = re.sub(r"\s+", " ", value)
     return value[:limit]
+
+
+# Volatile values that change between boots or samples. They are removed from
+# grouping keys and directory slugs, but never from the evidence body.
+GROUP_MASKS = [
+    (re.compile(r"\bIRQ\s*\d+"), "IRQ N"),
+    (re.compile(r"\bPID:?\s*\d+"), "PID N"),
+    (re.compile(r"\bI/O tag\s+\d+\s*(?:\([0-9a-f]+\))?", re.IGNORECASE), "I/O tag N"),
+    (re.compile(r"\bgroup\s+\d+\b", re.IGNORECASE), "group N"),
+    (re.compile(r"\blagging behind by\s+\d+\s*ms", re.IGNORECASE), "lagging behind by N ms"),
+    (re.compile(r"\b[0-9a-f]{32}\b", re.IGNORECASE), "BOOT"),
+    (re.compile(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:?\d{2})?"), "TS"),
+    (re.compile(r"\b\d+(?:\.\d+)?\s*(?:ms|s)\b"), "N time"),
+    (re.compile(r"\s*\(\d+ occurrence\(s\) in window\)\s*$"), ""),
+    (re.compile(r"\s+"), " "),
+]
+
+
+def group_signature(text: str, limit: int = 200) -> str:
+    """Normalize a message for grouping without erasing error codes.
+
+    ``signature`` masks every hex/number for identity. Grouping needs the
+    opposite balance: strip boot-specific values (IRQ, PID, timestamps, lag
+    durations) but keep ``0x08``, ``XID 609`` and ``handler #200`` searchable.
+    """
+    value = (text or "").strip().splitlines()[0] if text else ""
+    for rx, repl in GROUP_MASKS:
+        value = rx.sub(repl, value)
+    return value.strip()[:limit]
+
+
+_TITLE_LIMIT = 96
+_TITLE_VOLATILE = [
+    (re.compile(r"\bIRQ\s*\d+\b", re.IGNORECASE), ""),
+    (re.compile(r"\bPID:?\s*\d+\b", re.IGNORECASE), ""),
+    (re.compile(r"\blagging behind by\s+\d+\s*ms", re.IGNORECASE), "lagging"),
+    (re.compile(r"\b[0-9a-f]{32}\b", re.IGNORECASE), ""),
+    (re.compile(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:?\d{2})?"), ""),
+]
+_CODE_TOKEN = re.compile(
+    r"(?:0x[0-9a-fA-F]+|#[0-9]+|\bXID\s+\d+|\berrno\s+\d+|E[A-Z]{2,}\b)"
+)
+_LIFECYCLE = re.compile(
+    r"^(Starting|Started|Finished|Stopping|Stopped)\s+(.+?)\s+-\s+(.+?)"
+    r"(?:\.\.\.|\.)?$", re.IGNORECASE
+)
+
+
+def _title_canonical(text: str) -> str:
+    """Turn a raw log line into a component/error statement when possible."""
+    value = re.sub(r"\s+", " ", (text or "").strip())
+    value = re.sub(r"\s*\(\d+ occurrence\(s\) in window\)\s*$", "", value)
+    lowered = value.lower()
+
+    if lowered.startswith("mce: in-kernel mce decoding enabled"):
+        return "MCE decoding initialized"
+    if lowered.startswith("edac mc: ver"):
+        return "EDAC driver initialized"
+    if "pstore summary contains an error signature" in lowered:
+        tail = value.split("error signature:", 1)[-1].strip()
+        tail = re.sub(r"^<[^>]*>\s*", "", tail)
+        tail = re.sub(r"^\[\s*\d+\.\d+\]\s*", "", tail)
+        tail = re.sub(r"^(?:Kernel panic - not syncing|Kernel panic):\s*", "",
+                      tail, flags=re.IGNORECASE)
+        tail = re.sub(
+            r"^stack-protector:\s*Kernel stack is corrupted in:\s*",
+            "stack-protector corruption in ", tail, flags=re.IGNORECASE)
+        return "pstore panic: " + (tail or "error signature present")
+    match = re.search(
+        r"\br8169\b.*?\b(RTL[0-9A-Za-z]+)\b.*?\bXID\s+(\d+)\b", value,
+        re.IGNORECASE,
+    )
+    if match:
+        return f"r8169 {match.group(1)} probe (XID {match.group(2)})"
+    match = re.search(
+        r"client bug: event processing lagging behind by\s+(\d+)\s*ms",
+        value, re.IGNORECASE,
+    )
+    if match:
+        return "Xorg input lag"
+    match = re.search(r"NOHZ tick-stop error.*?handler\s+#?(\d+)", value,
+                      re.IGNORECASE)
+    if match:
+        return f"NOHZ tick-stop error (handler #{match.group(1)})"
+    match = re.search(
+        r"hidpp_root_get_protocol_version:\s*received protocol error\s+(0x[0-9a-fA-F]+)",
+        value, re.IGNORECASE,
+    )
+    if match:
+        return f"HID++ protocol error {match.group(1)}"
+    if lowered.startswith("file ") and "journal" in lowered and "corrupted" in lowered:
+        return "journal file corrupted after unclean stop"
+    match = re.search(
+        r"^ras-mc-ctl:\s*error:\s*no dimm labels for\s+(.+?)\s+model\s+(.+)$",
+        value, re.IGNORECASE,
+    )
+    if match:
+        return f"ras-mc-ctl: no DIMM labels ({match.group(2).strip()})"
+    match = re.search(
+        r"^boot\s+([0-9a-f]{8})\s+ended without systemd-shutdown(.*)$",
+        value, re.IGNORECASE,
+    )
+    if match:
+        return f"silent stop on boot {match.group(1)}"
+    match = re.search(
+        r"^(.+?):\s*failed at step exec spawning\s+(.+?):\s*no such file",
+        value, re.IGNORECASE,
+    )
+    if match:
+        return f"{match.group(1)}: missing executable"
+    match = re.search(
+        r"^(.+?):\s*failed to load configuration:\s*no such file",
+        value, re.IGNORECASE,
+    )
+    if match:
+        return f"{match.group(1)}: configuration missing"
+    match = re.search(
+        r"^(.+?):\s*failed with result\s+'([^']+)'", value, re.IGNORECASE
+    )
+    if match:
+        return f"{match.group(1)} failed ({match.group(2)})"
+    match = re.search(
+        r"^failed to start\s+(.+?)(?:\s+-\s+(.+?))?(?:\.|$)", value,
+        re.IGNORECASE,
+    )
+    if match:
+        unit = match.group(1).strip()
+        return f"{unit} failed to start"
+    match = _LIFECYCLE.match(value)
+    if match:
+        unit = match.group(2).strip()
+        desc = match.group(3).strip()
+        return f"{unit}: {desc}"
+    return value
+
+
+def title_summary(issue: dict) -> str:
+    """A precise, stable one-line summary: component is added by the caller."""
+    rows = issue.get("rows") or []
+    rule = str(rows[0].get("rule") or "") if rows else ""
+    subject = str(rows[0].get("subject") or "") if rows else ""
+    text = str(issue.get("display") or issue.get("signature") or "").strip()
+    if rule and subject:
+        prefix = f"{rule}: {subject}: "
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+    # Findings often store a detail tail that is not part of the error name.
+    text = text.split(" component=", 1)[0]
+    text = re.sub(r"\s+affinity=\S+.*$", "", text)
+    text = _title_canonical(text)
+    for rx, repl in _TITLE_VOLATILE:
+        text = rx.sub(repl, text)
+    text = re.sub(r"\s+", " ", text).strip().strip(" .;:-")
+    if not text:
+        text = str(issue.get("signature") or "unclassified event")
+    text = redact(text)
+
+    codes = []
+    for token in _CODE_TOKEN.findall(str(issue.get("display") or text)):
+        token = redact(token)
+        if token not in codes:
+            codes.append(token)
+
+    if len(text) > _TITLE_LIMIT:
+        head = text[:_TITLE_LIMIT].rsplit(" ", 1)[0].rstrip(" .,;:-")
+        missing = [code for code in codes if code not in head]
+        suffix = f" ({', '.join(missing)})" if missing else ""
+        if len(head) + len(suffix) > _TITLE_LIMIT + 24:
+            suffix = ""
+        text = head + suffix
+        if len(text) > _TITLE_LIMIT + 24:
+            text = text[: _TITLE_LIMIT + 24].rstrip(" .,;:-") + "…"
+        elif text == head:
+            text += "…"
+    return text or "unclassified event"
+
+
+def ticket_title(issue: dict) -> str:
+    """Human-facing heading and ticket-directory stem."""
+    return f"[QA] {component_for_issue(issue)}: {title_summary(issue)}"

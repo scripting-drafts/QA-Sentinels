@@ -1,7 +1,7 @@
 # QA Sentinels rules and checks
 
 This register describes every finding rule and operational check implemented by
-QA Sentinels `1.5.6`. Rules are code, not policy prose: the linked module is the
+QA Sentinels `1.6.0`. Rules are code, not policy prose: the linked module is the
 authoritative implementation.
 
 ## Severity model
@@ -44,6 +44,25 @@ Finding `count` is the number of collection runs that re-observed a condition,
 never the number of independent events. The raise gate counts distinct finding
 rows, so a persistent pstore archive or a coverage limitation cannot inflate
 itself into a ticket.
+
+## Low-level triage
+
+Implemented in `sentinels/lowlevel.py`. Layer-1 findings that describe kernel,
+hardware, boot or service state are grouped by rule + stable signature and
+assigned one verdict:
+
+| Verdict | Meaning | Raises a vendor ticket |
+|---|---|---|
+| `actionable` | Concrete failure or data-integrity condition | yes |
+| `needs-evidence` | Unresolved; needs a boot comparison, reproducer or context | yes, after review |
+| `benign` | Environment/desktop warning kept in the local record | no |
+| `expected` | Boot banner, probe notice or self-service lifecycle line | no |
+
+The queue is written to `triage/lowlevel/`; unclean boots are written to
+`triage/boots/`. `qa triage --kind lowlevel` and `qa triage --kind boots` list
+them, and `--set-verdict` / `--set-status` preserve an operator decision.
+Grouping strips boot-specific IRQ, PID, timestamp and lag values but keeps
+error codes such as `0x08`, `XID 609` and `handler #200`.
 
 ## Probe admission
 

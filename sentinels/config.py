@@ -163,6 +163,8 @@ RAISE_DIR = TICKET_DIR / "raise"
 STANDBY_DIR = TICKET_DIR / "standby"
 REJECT_DIR = TICKET_DIR / "rejected"
 TRIAGE_DIR = ROOT / "triage" / "faultcore"
+LOWLEVEL_DIR = ROOT / "triage" / "lowlevel"
+BOOT_TRIAGE_DIR = ROOT / "triage" / "boots"
 DEEP_DIR = TRIAGE_DIR / "deep"
 DEEP_REQUEST_DIR = TRIAGE_DIR / "deep-requests"
 DEEP_ARCHIVE_DIR = TRIAGE_DIR / "deep-requests" / "archive"
@@ -425,7 +427,8 @@ def _secure(path, mode: int) -> None:
 def ensure_dirs() -> None:
     for d in (
         VAR, JOURNAL_DIR, REPORT_DIR, EVIDENCE_DIR, TICKET_DIR, DRAFT_DIR,
-        TRIAGE_DIR.parent, TRIAGE_DIR, DEEP_DIR, DEEP_REQUEST_DIR, DEEP_ARCHIVE_DIR, CONFIG_DIR,
+        TRIAGE_DIR.parent, TRIAGE_DIR, LOWLEVEL_DIR, BOOT_TRIAGE_DIR,
+        DEEP_DIR, DEEP_REQUEST_DIR, DEEP_ARCHIVE_DIR, CONFIG_DIR,
         RAISE_DIR, STANDBY_DIR, REJECT_DIR, PSTORE_EXPORT_DIR, SHUTDOWN_DIR,
     ):
         d.mkdir(parents=True, exist_ok=True)
