@@ -98,6 +98,9 @@ time, copied from the source that observed it.
 - Correlation tickets resolve their own recorded boots and time windows, so a
   newer startup bundle containing the same message on a later boot cannot
   replace the original occurrence context.
+- Live-database lookups filter by the exact message inside the time window, so
+  a debug-level journal burst cannot push the anchor past the row limit and
+  make the ticket fall back to unrelated boot records.
 - Trace files are embedded raw; they are never summarised.
 - There is no total ticket addition cap.
 

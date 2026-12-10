@@ -114,6 +114,7 @@ def assess(conn, draft: dict, issue: dict | None, days: int = 30,
                     else "warning")
     benign = bool(signature) and not classify.ticketworthy(
         signature, kind, severity, count)
+    expected = classify.expected_on_release(signature)
     environmental = bool(ENVIRONMENTAL.search(signature)) or any(
         ENVIRONMENTAL.search(str(r.get("message") or "")) for r in rows
     )
@@ -125,6 +126,7 @@ def assess(conn, draft: dict, issue: dict | None, days: int = 30,
     )
     actionable = not benign and not environmental and signal
     reason = (
+        f"expected on Ubuntu {expected}" if expected else
         "benign per classifier" if benign else
         "environmental/network/permission failure" if environmental else
         "no critical, crash or correlation signal"
@@ -742,6 +744,36 @@ def _sync_ticket_lifecycle(directory) -> None:
         )
 
 
+def _trace_lines(conn, issue: dict) -> list[str]:
+    """Trace a cluster, falling back to the raw display for masked keys.
+
+    ``classify.signature`` masks numbers (``... increased from N to N``), so
+    the stored signature does not literally occur in the journal. When the
+    masked query finds nothing, the latest raw message still resolves the
+    events and findings behind the ticket.
+    """
+    traced = trace.render(conn, issue["signature"], limit=200)
+    shown = _display(issue)
+    if traced and not traced[0].startswith("nothing recorded"):
+        if shown and shown != issue["signature"]:
+            return [line.replace(issue["signature"], shown) for line in traced]
+        return traced
+
+    candidates = [shown]
+    for row in issue.get("rows") or []:
+        text = occurrence._clean_detail(
+            row.get("detail") or row.get("message") or "")
+        if text:
+            candidates.append(text)
+    for candidate in candidates:
+        if not candidate or candidate == issue["signature"]:
+            continue
+        traced = trace.render(conn, candidate, limit=200)
+        if traced and not traced[0].startswith("nothing recorded"):
+            return traced
+    return traced or [f"nothing recorded for {issue['signature']!r}"]
+
+
 def stage(conn, draft: dict, issue: dict, verdict: dict, bundle: dict | None,
           root=None, bucket: str = "raise", name: str | None = None) -> dict:
     """Create the per-ticket directory with its own evidence.
@@ -788,10 +820,7 @@ def stage(conn, draft: dict, issue: dict, verdict: dict, bundle: dict | None,
         json.dumps(rows, indent=2, sort_keys=True, default=str) + "\n",
     )
 
-    shown = _display(issue)
-    traced = trace.render(conn, issue["signature"], limit=200)
-    if shown != issue["signature"]:
-        traced = [line.replace(issue["signature"], shown) for line in traced]
+    traced = _trace_lines(conn, issue)
     trace_text = "\n".join(traced)
     if raw_context:
         trace_text = (trace_text.rstrip()

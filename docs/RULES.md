@@ -1,7 +1,7 @@
 # QA Sentinels rules and checks
 
 This register describes every finding rule and operational check implemented by
-QA Sentinels `1.6.0`. Rules are code, not policy prose: the linked module is the
+QA Sentinels `1.6.1`. Rules are code, not policy prose: the linked module is the
 authoritative implementation.
 
 ## Severity model
@@ -103,6 +103,13 @@ Per-init and per-resume notices are recorded but never become tickets
 Coded PHY notices, USB power-management warnings, and module-taint messages.
 They recur on every boot and controller power-up, so their presence in a death
 window is not evidence of a fault.
+
+Device-health reports from `smartd` go to the hardware owner even when the
+text names an NVMe device: `classify.SMARTD_UNIT` owns the message, so the
+drive's error-log counter is not routed to the Ubuntu kernel. An
+`NVMe error count increased ... (0 new, ...)` line is device accounting and is
+benign for ticket purposes; a counter increase that carries new unignored
+entries still reaches the ticket gate.
 
 ## Crash rules
 
@@ -278,6 +285,22 @@ network run.
 `network.firewall.disabled` is only emitted when
 `QA_NETWORK_FIREWALL_REQUIRED=1`. TCP retransmission checks require at least
 `QA_NETWORK_TCP_MIN_SEGMENTS=100` outbound segments.
+
+### Release-scoped expectations
+
+Firewall verdicts are not faults. UFW logs every packet its default-deny policy
+drops, which on a desktop is LAN discovery traffic: the router's IGMPv3 general
+queries (`PROTO=2`, `DST=224.0.0.1`), mDNS (`224.0.0.251`) and SSDP
+(`239.255.255.250`). Queries arrive every couple of minutes, so the line lands
+in almost any pre-shutdown window.
+
+`EXPECTED_NOISE_BY_RELEASE` in `sentinels/classify.py` records which series
+treat such a line as configured behaviour. Resolute (26.04) and Stonking (26.10)
+carry `[UFW BLOCK]`/`[UFW ALLOW]` as expected noise; on those releases the
+patterns never become a draft, a correlation or a ticket, and a staged copy is
+rejected with "expected on Ubuntu <codename>". Other series still report it.
+`classify.expected_on_release()` accepts a series (`26.04`), a codename
+(`resolute`) or nothing (the running host, via `compat.host_codename()`).
 
 ## Portable platform rules
 

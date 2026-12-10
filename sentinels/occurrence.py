@@ -568,11 +568,20 @@ def _signature_matches(issue: dict, message: str) -> bool:
             return True
         if classify.group_signature(detail) == group:
             return True
-    # ata7.N in the cluster key is ata7.00 in the journal.
-    prefix = signature.split(":")[0]
-    if prefix.endswith(".N"):
-        prefix = prefix[:-2] + "."
-    return bool(prefix) and text.lower().startswith(prefix.lower())
+    # ata7.N in the cluster key is ata7.00 in the journal. Only a
+    # device-number alias gets this fallback: a generic leading word such as
+    # "Device" must never anchor an unrelated boot record.
+    prefix, separator, rest = signature.partition(":")
+    if not separator or not prefix.endswith(".N"):
+        return False
+    base = prefix[:-2] + "."
+    if not text.lower().startswith(base.lower()):
+        return False
+    remainder = text[len(base):]
+    match = re.match(r"\d+:\s*", remainder)
+    if not match:
+        return False
+    return remainder[match.end():].lower().startswith(rest.strip().lower())
 
 
 def _db_detail_rows(conn, issue: dict) -> list[dict]:
@@ -599,9 +608,14 @@ def _db_detail_rows(conn, issue: dict) -> list[dict]:
             if anchor is not None:
                 start = (anchor - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
                 end = (anchor + timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                # Filter by message in SQL. A debug-level journal can hold
+                # more than 5000 rows in five minutes; taking the first 5000
+                # by time otherwise stops before the anchor and the ticket
+                # falls back to unrelated boot records.
                 selected = conn.execute(
-                    "SELECT * FROM events WHERE ts>=? AND ts<=? ORDER BY ts LIMIT 5000",
-                    (start, end),
+                    "SELECT * FROM events WHERE ts>=? AND ts<=? AND message=?"
+                    " ORDER BY ts LIMIT 5000",
+                    (start, end, text),
                 ).fetchall()
             if not selected:
                 selected = conn.execute(

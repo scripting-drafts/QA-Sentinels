@@ -1,3 +1,30 @@
+qa-sentinels (1.6.1) jammy; urgency=medium
+
+  * Treat netfilter/UFW decision logs as expected noise on Ubuntu 26.04
+    (resolute) and 26.10 (stonking). UFW logs every packet its default-deny
+    policy drops, so the router's IGMPv3 queries, mDNS and SSDP traffic appear
+    as [UFW BLOCK] lines every couple of minutes. They name a firewall verdict,
+    not a component fault; they no longer become drafts, correlations or
+    tickets on those series.
+  * Scope expectations per release: `classify.expected_on_release()` resolves a
+    series ("26.04") or codename ("resolute") and `ticketworthy()` accepts it,
+    so behaviour that is configured is not reported as a regression.
+  * Record the reason on the staged ticket ("expected on Ubuntu resolute")
+    instead of the generic "benign per classifier".
+  * Add `compat.host_codename()` for release-scoped decisions.
+  * Restrict the occurrence-context device-alias fallback to `ata7.N`-style
+    prefixes. A signature whose leading word is generic ("Device: ...") no
+    longer anchors on unrelated boot records, and the live-database lookup
+    filters by message inside the time window so a debug-level burst cannot
+    push the anchor past the row limit.
+  * Route smartd device-health events to the hardware owner instead of the
+    Ubuntu kernel just because the text names an NVMe device, and treat an
+    NVMe error-count increase with no new unignored entries as benign.
+  * Resolve ticket traces for masked signatures by retrying the display and
+    row detail, so Xid and NVMe tickets no longer say "nothing recorded".
+
+ -- Gerard Sala <creative.gsp@gmail.com>  Thu, 03 Dec 2026 12:20:00 +0100
+
 qa-sentinels (1.6.0) jammy; urgency=medium
 
   * Add a low-level triage queue for kernel, hardware, boot and service

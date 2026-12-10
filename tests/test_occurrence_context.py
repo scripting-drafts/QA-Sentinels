@@ -206,6 +206,88 @@ class CorrelationContextTests(unittest.TestCase):
         conn.close()
 
 
+class SignatureAnchorTests(unittest.TestCase):
+    """A signature's leading word is not a device identifier.
+
+    smartd's ``Device: /dev/nvme0, ...`` alert used to anchor on every boot
+    record beginning with ``Device allow list pattern ...`` and embed
+    thousands of unrelated startup lines instead of the alert itself.
+    """
+
+    @staticmethod
+    def _issue(signature: str, display: str = "") -> dict:
+        return {"signature": signature, "display": display, "rows": []}
+
+    def test_generic_device_word_does_not_anchor_boot_noise(self):
+        issue = self._issue(
+            "Device: /dev/nvme0, NVMe error count increased from N to N "
+            "(0 new, 2 ignored, 0 unknown)",
+            "Device: /dev/nvme0, NVMe error count increased from 1069 to 1071 "
+            "(0 new, 2 ignored, 0 unknown)",
+        )
+        rows = [
+            {"id": 1, "ts": "2026-12-03T15:21:52Z",
+             "message": 'Device allow list pattern "aux" did not match anything.',
+             "fingerprint": "noise-1"},
+            {"id": 2, "ts": "2026-12-03T15:21:52Z",
+             "message": 'Device allow list pattern "mei" did not match anything.',
+             "fingerprint": "noise-2"},
+        ]
+        for row in rows:
+            self.assertFalse(
+                occurrence._signature_matches(issue, row["message"]), row["message"])
+        self.assertEqual(occurrence._event_anchors(rows, issue), [])
+
+    def test_device_alias_prefix_still_matches_its_message(self):
+        issue = self._issue("ata7.N: supports DRM functions")
+        self.assertTrue(occurrence._signature_matches(
+            issue,
+            "ata7.00: supports DRM functions and may not be fully accessible"))
+
+    def test_device_alias_prefix_does_not_match_another_message(self):
+        issue = self._issue("ata7.N: supports DRM functions")
+        self.assertFalse(occurrence._signature_matches(
+            issue, "ata7.00: hard resetting link"))
+
+
+class DenseWindowTests(unittest.TestCase):
+    """A five-minute window can exceed the row limit before the anchor."""
+
+    def test_detail_row_is_found_before_the_window_limit(self):
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.executescript(db.SCHEMA)
+        message = (
+            "Device: /dev/nvme0, NVMe error count increased from 1069 to 1071 "
+            "(0 new, 2 ignored, 0 unknown)"
+        )
+        conn.execute(
+            "INSERT INTO events(id,ts,boot_id,severity,unit,comm,message,fingerprint)"
+            " VALUES(?,?,?,?,?,?,?,?)",
+            (1, "2026-12-03T15:12:02Z", "boot", "error",
+             "smartmontools.service", "16", message, "fp-anchor"),
+        )
+        conn.executemany(
+            "INSERT INTO events(id,ts,boot_id,severity,unit,comm,message,fingerprint)"
+            " VALUES(?,?,?,?,?,?,?,?)",
+            ((100 + index, "2026-12-03T15:12:00Z", "boot", "info",
+              "user@1000.service", "x", f"boot filler {index}", f"fp-{index}")
+             for index in range(5001)),
+        )
+        issue = {
+            "last": "2026-12-03T15:12:02Z",
+            "rows": [{
+                "fingerprint": "fp-anchor",
+                "ts": "2026-12-03T15:12:02Z",
+                "message": message,
+            }],
+        }
+        rows = occurrence._db_detail_rows(conn, issue)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["fingerprint"], "fp-anchor")
+        conn.close()
+
+
 class HardwareProbeContextTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

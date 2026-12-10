@@ -357,10 +357,12 @@ class FaultcoreTriageTests(unittest.TestCase):
         return conn
 
     def _crash(self, conn, fp, comm, mask, involved):
+        from sentinels.util import iso
+
         conn.execute(
             "INSERT INTO crashes(ts,pid,comm,exe,sig,corefile,cpus_allowed,faultcore_involved,context,fingerprint)"
             " VALUES(?,?,?,?,?,?,?,?,?,?)",
-            ("2026-11-02T20:00:00Z", 1, comm, comm, "SIGSEGV", "present",
+            (iso(), 1, comm, comm, "SIGSEGV", "present",
              mask, involved, "ctx", fp),
         )
 
@@ -3499,6 +3501,50 @@ class NotificationTraceCrosscheckTests(unittest.TestCase):
 
         conn = self._conn()
         self.assertEqual(trace.render(conn, "nothing-here"), ["nothing recorded for 'nothing-here'"])
+
+    def test_trace_falls_back_to_display_for_a_masked_signature(self):
+        from sentinels import raise_ticket
+
+        conn = self._conn()
+        message = (
+            "Device: /dev/nvme0, NVMe error count increased from 1069 to 1071 "
+            "(0 new, 2 ignored, 0 unknown)"
+        )
+        conn.execute(
+            "INSERT INTO events(ts,severity,unit,comm,message,fingerprint,count,last_ts)"
+            " VALUES('2026-12-03T15:12:02Z','error','smartmontools.service','16',"
+            "?,'fp-masked',1,'2026-12-03T15:12:02Z')",
+            (message,),
+        )
+        issue = {
+            "signature": classify.signature(message),
+            "display": message,
+            "rows": [],
+        }
+        rendered = "\n".join(raise_ticket._trace_lines(conn, issue))
+        self.assertNotIn("nothing recorded", rendered)
+        self.assertIn("NVMe error count increased", rendered)
+
+    def test_trace_falls_back_to_row_detail_for_a_prefixed_display(self):
+        from sentinels import raise_ticket
+
+        conn = self._conn()
+        message = "NVRM: Xid (PCI:0000:0a:00): 32, pid=25132, name=gnome-control-c"
+        conn.execute(
+            "INSERT INTO events(ts,severity,unit,comm,message,fingerprint,count,last_ts)"
+            " VALUES('2026-11-19T15:33:07Z','critical','ident:kernel','',"
+            "?,'fp-xid',1,'2026-11-19T15:33:07Z')",
+            (message,),
+        )
+        display = "gpu.xid: ident:kernel: " + message
+        issue = {
+            "signature": display,
+            "display": display,
+            "rows": [{"detail": message, "message": display}],
+        }
+        rendered = "\n".join(raise_ticket._trace_lines(conn, issue))
+        self.assertNotIn("nothing recorded", rendered)
+        self.assertIn("NVRM: Xid", rendered)
 
     def test_crosscheck_flags_a_draft_the_evidence_no_longer_backs(self):
         from unittest import mock

@@ -54,6 +54,16 @@ def _systemd_version() -> str:
 
 
 @lru_cache(maxsize=1)
+def host_codename() -> str:
+    """Lower-case codename of the running Ubuntu host ("resolute"), or "".
+
+    Used to scope release-specific expectations without asking the operator:
+    behaviour that is normal on one series must not be raised as a bug there.
+    """
+    return (_os_release().get("VERSION_CODENAME") or "").strip().lower()
+
+
+@lru_cache(maxsize=1)
 def sysv_available() -> bool:
     """Whether the SysV generator is still expected on this systemd.
 

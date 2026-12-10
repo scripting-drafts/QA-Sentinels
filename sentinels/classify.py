@@ -158,6 +158,10 @@ BENIGN_FOR_TICKET = [
     r"^Gdm: Failed to list cached users", r"^Gdm: GLib:",
     r"Source ID \d+ was not found", r"^ubuntu-insights",
     r"^wireplumber\b|spa\.bluez5\b",
+    # smartd's NVMe Error Information Log counter is device accounting, not
+    # a faulting component. "0 new" means no unignored entries; a counter
+    # increase with new entries still reaches the ticket gate.
+    r"NVMe error count increased from \S+ to \S+ \(0 new,",
 ]
 
 # Per-init and per-resume probe notices. They repeat on every boot and every
@@ -201,8 +205,69 @@ COVERAGE_FOR_TICKET = [
 ]
 
 
-def ticketworthy(signature: str, kind: str, severity: str, count: int) -> bool:
+# A firewall verdict is not a component fault. UFW and iptables log whatever
+# their default-deny policy drops, and on a desktop that is LAN discovery
+# traffic: the router's IGMPv3 general queries (PROTO=2) to 224.0.0.1, mDNS to
+# 224.0.0.251 and SSDP/WS-Discovery to 239.255.255.250. Queries arrive every
+# couple of minutes, so the line lands in almost any death window and correlates
+# with any silent stop by volume alone. Nothing here names a kernel, driver or
+# package defect, so it must never become a ticket.
+NETFILTER_DECISION_LOG = [
+    r"\[UFW (?:BLOCK|ALLOW|AUDIT|LIMIT)\]",
+    r"^ufw-(?:before|after|user)-",
+]
+
+# Release-specific behaviour that is expected and therefore not reportable.
+# Resolute (26.04) and Stonking (26.10) ship ufw enabled over a default-deny
+# INPUT policy with logging on, so dropping that discovery traffic is the
+# configured behaviour, not a regression. Add a series here only after the
+# behaviour has been reviewed for that release.
+EXPECTED_NOISE_BY_RELEASE = {
+    "resolute": NETFILTER_DECISION_LOG,
+    "stonking": NETFILTER_DECISION_LOG,
+}
+
+# Series -> codename, so a caller may pass either "26.04" or "resolute".
+RELEASE_CODENAMES = {
+    (22, 4): "jammy",
+    (24, 4): "noble",
+    (26, 4): "resolute",
+    (26, 10): "stonking",
+}
+
+
+def release_codename(release=None) -> str:
+    """Resolve a release to its codename, or "" when it is not recognised."""
+    if release is None:
+        from . import compat
+        return compat.host_codename()
+    if isinstance(release, tuple):
+        key = (int(release[0]), int(release[1])) if len(release) >= 2 else None
+        return RELEASE_CODENAMES.get(key, "")
+    text = str(release).strip().lower()
+    if text in RELEASE_CODENAMES.values():
+        return text
+    match = re.match(r"(\d+)\.(\d+)", text)
+    if match:
+        return RELEASE_CODENAMES.get(
+            (int(match.group(1)), int(match.group(2))), "")
+    return ""
+
+
+def expected_on_release(signature: str, release=None) -> str:
+    """Return the codename when the line is expected noise on that release."""
+    codename = release_codename(release)
+    patterns = EXPECTED_NOISE_BY_RELEASE.get(codename) or []
+    if patterns and _match(patterns, signature or ""):
+        return codename
+    return ""
+
+
+def ticketworthy(signature: str, kind: str, severity: str, count: int,
+                 release=None) -> bool:
     text = signature or ""
+    if expected_on_release(text, release):
+        return False
     if any(re.search(p, text, re.IGNORECASE)
            for p in BENIGN_FOR_TICKET + BOOT_PROBE_NOISE):
         return False
@@ -271,6 +336,12 @@ VENDOR_RULES = [
     ("netplan", re.compile(r"netplan", re.IGNORECASE)),
     ("systemd", re.compile(r"systemd|journald|udev|logind|dbus", re.IGNORECASE)),
 ]
+
+# smartd reports device health on behalf of the drive. Its unit owns the
+# message even when the text names an NVMe device, which the kernel content
+# rule would otherwise claim; storage health belongs to the hardware owner.
+SMARTD_UNIT = re.compile(
+    r"(?i)^\s*(?:smartd|smartmontools)(?:\.service)?(?:\[[0-9]+\])?\s*$")
 
 # The crashing process decides ownership. Names are matched against the
 # executable basename and the (possibly 15-character-truncated) ``comm``.
@@ -412,9 +483,13 @@ def vendor_for(*texts: str) -> str:
     """Pick the most specific owner for a cluster of evidence.
 
     Content-only fallback. Crashes should use :func:`vendor_for_crash`, which
-    anchors on the process and its faulting module first.
+    anchors on the process and its faulting module first. The first text is
+    the journal unit when one is known; smartd's device-health messages go to
+    the hardware owner instead of the kernel tracker.
     """
     blob = "\n".join(t for t in texts if t)
+    if SMARTD_UNIT.match(str(texts[0] if texts else "")):
+        return "hardware"
     for name, pattern in VENDOR_RULES:
         if pattern.search(blob):
             return name
